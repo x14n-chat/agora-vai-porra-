@@ -1,14 +1,12 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
-import { BossDef, HeroId, RarityId } from '../types';
+import { HeroId, RarityId } from '../types';
 import { RARITIES } from '../data/items';
 
 const MODEL_URLS = {
   ranger: '/models/hero/Female_Ranger.gltf',
   elfo: '/models/races/Elf_Male.glb',
-  imp: '/models/monsters/imp.glb',
-  puglin: '/models/monsters/puglin.glb',
   ual1: '/models/hero/ual1.glb',
   ual2: '/models/hero/ual2.glb',
 };
@@ -292,77 +290,6 @@ function makeContactShadow(radius: number): THREE.Mesh {
   m.rotation.x = -Math.PI / 2;
   m.position.y = 0.025;
   return m;
-}
-
-function buildBossWeaponMesh(boss: BossDef, glowHex: number, secHex: number): THREE.Group {
-  const g = new THREE.Group();
-  const darkMetal = new THREE.MeshStandardMaterial({
-    color: 0x1c1e26,
-    metalness: 0.9,
-    roughness: 0.28,
-    emissive: secHex,
-    emissiveIntensity: 0.22,
-  });
-  const edgeMat = new THREE.MeshStandardMaterial({
-    color: glowHex,
-    emissive: glowHex,
-    emissiveIntensity: 2.1,
-    roughness: 0.16,
-    metalness: 0.5,
-  });
-  const boneMat = new THREE.MeshStandardMaterial({
-    color: 0xcbd5e1,
-    metalness: 0.45,
-    roughness: 0.42,
-    emissive: glowHex,
-    emissiveIntensity: 0.15,
-  });
-
-  const isScytheBoss =
-    boss.archetype === 'ceifador' ||
-    boss.archetype === 'lich' ||
-    boss.archetype === 'aracnideo' ||
-    boss.archetype === 'serpente' ||
-    boss.number <= 15;
-
-  if (isScytheBoss) {
-    // Monumental curved Boss Scythe (distinct silhouette!)
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.044, 2.75, 8), darkMetal);
-    shaft.position.y = 0.72;
-    shaft.castShadow = true;
-    const collar = new THREE.Mesh(new THREE.OctahedronGeometry(0.14), edgeMat);
-    collar.position.y = 2.02;
-    // Curved crescent blade built from arc torus segment
-    const blade = new THREE.Mesh(new THREE.TorusGeometry(0.88, 0.075, 6, 18, Math.PI * 0.62), boneMat);
-    blade.position.set(0.0, 1.98, 0.85);
-    blade.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0.35);
-    blade.scale.set(1.2, 0.45, 0.32);
-    blade.castShadow = true;
-    const glowEdge = new THREE.Mesh(new THREE.TorusGeometry(0.95, 0.025, 5, 18, Math.PI * 0.58), edgeMat);
-    glowEdge.position.set(0.0, 1.98, 0.85);
-    glowEdge.rotation.set(Math.PI * 0.5, Math.PI * 0.5, 0.35);
-    glowEdge.scale.set(1.2, 0.45, 0.32);
-    const spike = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.48, 5), boneMat);
-    spike.position.y = 2.3;
-    g.add(shaft, collar, blade, glowEdge, spike);
-  } else {
-    // Colossal dark-fantasy greatsword / cleaver
-    const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.048, 0.52, 8), darkMetal);
-    hilt.position.y = 0.08;
-    const guard = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.11, 0.14), darkMetal);
-    guard.position.y = 0.34;
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.24, 2.05, 0.055), boneMat);
-    blade.position.y = 1.38;
-    blade.castShadow = true;
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.17, 0.48, 4), boneMat);
-    tip.position.y = 2.64;
-    tip.rotation.y = Math.PI / 4;
-    const rune = new THREE.Mesh(new THREE.BoxGeometry(0.06, 1.72, 0.078), edgeMat);
-    rune.position.y = 1.32;
-    g.add(hilt, guard, blade, tip, rune);
-  }
-  g.scale.setScalar(1.28);
-  return g;
 }
 
 function createRigController(
@@ -804,107 +731,4 @@ export async function loadRiggedHero(
   }
 
   return rig;
-}
-
-/**
- * Loads the REAL existing monster models (/models/monsters/imp.glb & puglin.glb)
- * scaled and adorned into imposing dark-fantasy bosses with UAL animations!
- */
-export async function loadRiggedBoss(boss: BossDef): Promise<RiggedEntity> {
-  const usePuglin =
-    boss.archetype === 'aracnideo' || boss.archetype === 'golem' || boss.archetype === 'fera';
-  const url = usePuglin ? MODEL_URLS.puglin : MODEL_URLS.imp;
-  const [gltf, clips] = await Promise.all([loadGltf(url), getAllAnimations()]);
-
-  const root = new THREE.Group();
-  const model = cloneSkeleton(gltf.scene);
-  const targetH = (usePuglin ? 3.25 : 4.0) * Math.min(1.6, Math.max(1.0, boss.scale));
-  orientForwardPlusZ(model, targetH);
-
-  const glowHex = new THREE.Color(boss.colorGlow).getHex();
-  const secHex = new THREE.Color(boss.colorSecondary).getHex();
-  const tintCol = new THREE.Color(boss.colorSecondary).lerp(new THREE.Color(0xffffff), 0.35);
-
-  const hitMats: THREE.MeshStandardMaterial[] = [];
-  model.traverse((o: any) => {
-    if (!o.isMesh) return;
-    o.castShadow = true;
-    o.receiveShadow = true;
-    if (o.isSkinnedMesh) o.frustumCulled = false;
-    const list = Array.isArray(o.material) ? o.material : [o.material];
-    const cloned = list.map((m: any) => {
-      const c = m.clone();
-      c.color.multiply(tintCol);
-      c.emissive = c.emissive || new THREE.Color(0x000000);
-      c.emissive.setHex(glowHex);
-      c.emissiveIntensity = boss.isMilestone ? 0.22 : 0.08;
-      if (c.isMeshStandardMaterial) hitMats.push(c);
-      return c;
-    });
-    o.material = Array.isArray(o.material) ? cloned : cloned[0];
-  });
-
-  const poseGroup = new THREE.Group();
-  poseGroup.add(model);
-  root.add(poseGroup);
-  root.add(makeContactShadow(2.05 * boss.scale));
-
-  const auraRing = new THREE.Mesh(
-    new THREE.RingGeometry(1.55 * boss.scale, 1.88 * boss.scale, 44),
-    new THREE.MeshBasicMaterial({
-      color: glowHex,
-      transparent: true,
-      opacity: boss.isMilestone ? 0.68 : 0.42,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    }),
-  );
-  auraRing.rotation.x = -Math.PI / 2;
-  auraRing.position.y = 0.05;
-  root.add(auraRing);
-
-  // Crown / Wings for elite, legendary & divine bosses (attached to poseGroup so they tilt & hover with the boss!)
-  let wings: THREE.Group | undefined;
-  const glowMat = new THREE.MeshStandardMaterial({
-    color: glowHex,
-    emissive: glowHex,
-    emissiveIntensity: 2.0,
-    roughness: 0.2,
-  });
-  const secMat = new THREE.MeshStandardMaterial({ color: secHex, metalness: 0.7, roughness: 0.35 });
-
-  if (boss.isMilestone || boss.tier === 'lendario' || boss.archetype === 'draco' || boss.archetype === 'serafim') {
-    wings = new THREE.Group();
-    wings.position.set(0, targetH * 0.68, -0.35);
-    [-1, 1].forEach((side) => {
-      const w = new THREE.Mesh(new THREE.BoxGeometry(1.45, 0.52, 0.07), boss.tier === 'divino' ? glowMat : secMat);
-      w.position.set(side * 0.92, 0.22, -0.1);
-      w.rotation.z = side * 0.38;
-      w.rotation.y = side * -0.22;
-      wings!.add(w);
-    });
-    poseGroup.add(wings);
-
-    const crown = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.045, 8, 14), glowMat);
-    crown.rotation.x = Math.PI / 2;
-    crown.position.set(0, targetH * 1.04, 0);
-    poseGroup.add(crown);
-  }
-
-  // Equip the boss with its own imposing Scythe or Colossal Greatsword
-  const bossWeapon = buildBossWeaponMesh(boss, glowHex, secHex);
-  attachWeaponToHand(
-    poseGroup,
-    model,
-    /^hand_r$/i,
-    bossWeapon,
-    new THREE.Vector3(0.03, 0.08, 0.02),
-    new THREE.Euler(Math.PI * 0.42, 0.08, -0.12),
-  );
-
-  return createRigController(root, model, clips, glowHex, auraRing, hitMats, {
-    isMonster: true,
-    poseGroup,
-    wings,
-  });
 }

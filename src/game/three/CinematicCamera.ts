@@ -190,6 +190,7 @@ export class CinematicCamera {
     if (activeMode === 'critZoom' || activeMode === 'finisher') targetDist = Math.max(2.4, this.dist - 0.65);
     else if (activeMode === 'aoePullback') targetDist = Math.min(8.8, this.dist + 1.4);
 
+    if (hasBoss) targetDist = Math.max(targetDist, 5.65 + Math.max(0,bossPos.y) * .68);
     const curDist = Math.max(1.75, targetDist - this.zoomBoost * 0.75);
     this.zoomBoost = Math.max(0, this.zoomBoost - dt * 0.55);
 
@@ -212,7 +213,7 @@ export class CinematicCamera {
     if (hasBoss) {
       this.target.set(
         (heroPos.x + bossPos.x * 1.35) / 2.35,
-        baseY + this.pivotY + 0.18,
+        baseY + this.pivotY + 0.48 + Math.max(0,bossPos.y)*.49,
         (heroPos.z + bossPos.z * 1.35) / 2.35,
       );
     } else {
@@ -238,3 +239,4 @@ export class CinematicCamera {
     }
   }
 }
+

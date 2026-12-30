@@ -96,7 +96,7 @@ export class BossAI {
     }
   }
 
-  private chooseAttack(dist: number, phase: number): BossActionKind {
+  private chooseAttack(dist: number, phase: number, boss: BossDef): BossActionKind {
     const pool: BossActionKind[] = [];
     if (dist <= 4.8) {
       pool.push('combo3', 'combo3');
@@ -110,6 +110,15 @@ export class BossAI {
       pool.push('dashStrike', 'leapSlam', 'leapSlam', 'novaBarrage');
     }
 
+    const signature: Partial<Record<BossDef['archetype'], BossActionKind>> = {
+      cavaleiro:'dashStrike', aracnideo:'novaBarrage', fera:'leapSlam', ceifador:'spinWhirl',
+      golem:'leapSlam', serpente:'dashStrike', lich:'novaBarrage', draco:'leapSlam',
+      serafim:'novaBarrage', soberano: phase === 1 ? 'dashStrike' : 'novaBarrage',
+    };
+    const preferred = signature[boss.archetype];
+    if (preferred && (pool.includes(preferred) || preferred === 'novaBarrage')) {
+      pool.push(preferred, preferred, preferred);
+    }
     const filtered = pool.filter((k) => k !== this.lastAttack);
     const pick = (filtered.length > 0 ? filtered : pool)[
       Math.floor(Math.random() * (filtered.length > 0 ? filtered.length : pool.length))
@@ -284,7 +293,7 @@ export class BossAI {
             this.state = 'chase';
             this.timer = 1.7;
           } else {
-            enterAttack(this.chooseAttack(dist, phase));
+            enterAttack(this.chooseAttack(dist, phase, boss));
           }
         }
         break;
@@ -299,7 +308,7 @@ export class BossAI {
         speed = chaseSpd;
         pose = 'chase';
         if (dist <= 5.0 || this.timer <= 0) {
-          enterAttack(this.chooseAttack(dist, phase));
+          enterAttack(this.chooseAttack(dist, phase, boss));
         }
         break;
       }
@@ -496,3 +505,4 @@ export class BossAI {
     return { yaw, moving, speed, pose, strafeDir: this.strafeDir };
   }
 }
+
