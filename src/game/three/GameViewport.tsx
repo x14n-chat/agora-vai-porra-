@@ -1,3 +1,4 @@
+import { loadRiggedBoss } from './bestiary';
 import React, { useEffect, useImperativeHandle, useRef } from 'react';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -24,7 +25,7 @@ import {
   createTrainingDummy,
   ArticulatedActor,
 } from './models';
-import { BossPose, RiggedEntity, loadRiggedBoss, loadRiggedHero } from './realModels';
+import { BossPose, RiggedEntity, loadRiggedHero } from './realModels';
 import { CinematicCamera } from './CinematicCamera';
 import { BossAI } from './BossAI';
 import { audioEngine } from '../audio/AudioEngine';
@@ -580,6 +581,8 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
         clearTelegraphs();
         clearProjectiles();
 
+        scene.environmentIntensity = envKind === 'arena' ? .38 : 1;
+        renderer.toneMappingExposure = envKind === 'arena' ? .92 : 1.16;
         env = buildEnvironment(envKind, biomeIdx, maxAniso);
         scene.add(env.group);
         scene.background = new THREE.Color(env.fogColor);
@@ -631,11 +634,10 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
           isGrounded = true;
           moveVx = 0;
           moveVz = 0;
-          camCtrl.setLockOn(false);
+          camCtrl.setLockOn(p.settings.autoCamera);
           camCtrl.resetBehind(heroYaw);
           camCtrl.snap(camera, heroPos);
 
-          // Load REAL existing Monster GLB (imp.glb / puglin.glb) with UAL animations!
           loadRiggedBoss(p.boss)
             .then((rig) => {
               if (myToken !== loadToken) {
@@ -1732,6 +1734,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
           bossRig.root.position.copy(bossPos);
           bossRig.root.rotation.y = bossYaw;
           bossRig.auraRing.position.y = 0.05 - bossPos.y;
+          bossRig.root.userData.phase = bossPhase;
           bossRig.update(rawDt, {
             moving: bossMoving,
             speed: bossSpeed,
@@ -1872,3 +1875,4 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
   },
 );
 GameViewport.displayName = 'GameViewport';
+
