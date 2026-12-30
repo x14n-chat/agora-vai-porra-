@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { BossDef, ElementId, StatusEffectId } from '../types';
-import { BossPose, OneShotKind } from './realModels';
+import type { BossDef, ElementId, StatusEffectId } from '../types';
+import type { BossPose, OneShotKind } from './realModels';
 
 export type BossActionKind =
   | 'idle'
@@ -181,7 +181,7 @@ export class BossAI {
           boss.atk * 0.72 * dmgScale,
           boss.primaryElement,
         );
-        hooks.spawnSlash(bossPos, toHeroYaw, elemHex, 1.75);
+
       } else if (next === 'dashStrike') {
         // Heavy windup crouch then readable predator lunge across the arena
         this.step = 0;
@@ -315,10 +315,13 @@ export class BossAI {
 
       case 'evade': {
         this.timer -= dt * slowMod;
-        bossPos.x += this.dashDir.x * 7.4 * dt * slowMod;
-        bossPos.z += this.dashDir.z * 7.4 * dt * slowMod;
+        // Integrate a smooth push-off and deceleration, preserving the original travel distance.
+        const ease=(v:number)=>THREE.MathUtils.smoothstep(v,0,1);
+        const advance=7.4*.48*(ease(1-this.timer/.48)-ease(1-(this.timer+dt*slowMod)/.48));
+        bossPos.x += this.dashDir.x * advance;
+        bossPos.z += this.dashDir.z * advance;
         moving = true;
-        speed = 6.2;
+        speed = dt>0?advance/dt:0;
         pose = 'evade';
         if (this.timer <= 0) {
           this.strafeDir *= -1;
@@ -335,7 +338,12 @@ export class BossAI {
       case 'combo3': {
         // Steps 1 -> 2 -> 3 with heavy forward lunges and escalating slash arcs!
         this.stepTimer -= dt * slowMod;
-        pose = this.step === 3 ? 'dash' : 'chase';
+        const impact=this.step===3?.13/phaseSpd:0;
+        if(this.stepTimer<=impact && this.stepTimer+dt*slowMod>impact){
+          hooks.spawnSlash(bossPos,toHeroYaw+(this.step===2?.35:0),elemHex,this.step===3?2.35:1.8);
+          if(this.step===3){hooks.spawnBurst(bossPos,elemHex,14,5.2);hooks.addShake(.32)}
+        }
+        pose = 'chase';
         const lungeSpd = this.step === 3 ? 3.6 : 2.4;
         if (dist > 3.0) {
           bossPos.x += Math.sin(toHeroYaw) * lungeSpd * dt * slowMod;
@@ -349,7 +357,7 @@ export class BossAI {
             this.step = 2;
             this.stepTimer = 0.72 / phaseSpd;
             hooks.playAnim('attack1', 0.88);
-            hooks.spawnSlash(bossPos, toHeroYaw + 0.35, elemHex, 1.9);
+
             hooks.spawnTelegraph(
               heroPos.x,
               heroPos.z,
@@ -363,8 +371,7 @@ export class BossAI {
             this.step = 3;
             this.stepTimer = 1.05 / phaseSpd;
             hooks.playAnim('attack2', 0.74);
-            hooks.spawnSlash(bossPos, toHeroYaw, 0xfde047, 2.35);
-            hooks.spawnBurst(bossPos, elemHex, 14, 5.2);
+
             hooks.spawnTelegraph(
               heroPos.x,
               heroPos.z,
@@ -373,7 +380,7 @@ export class BossAI {
               boss.atk * 1.25 * dmgScale,
               boss.primaryElement,
             );
-            hooks.addShake(0.32);
+
           } else {
             // Combo finished -> chance to backstep or generous punish window
             this.state = Math.random() < 0.3 ? 'evade' : 'recover';
@@ -399,11 +406,13 @@ export class BossAI {
         } else {
           // Heavy sweeping lunge across arena
           pose = 'dash';
-          bossPos.x += this.dashDir.x * 11.8 * dt * slowMod;
-          bossPos.z += this.dashDir.z * 11.8 * dt * slowMod;
+          const dashEase=(u:number)=>1-Math.pow(1-THREE.MathUtils.clamp(u,0,1),1.6);
+          const travel=11.8*.48*(dashEase(1-this.stepTimer/.48)-dashEase(1-(this.stepTimer+dt*slowMod)/.48));
+          bossPos.x += this.dashDir.x * travel;
+          bossPos.z += this.dashDir.z * travel;
           yaw = Math.atan2(this.dashDir.x, this.dashDir.z);
           moving = true;
-          speed = 8.2;
+          speed = dt>0?travel/dt:0;
           if (Math.random() < 0.55) hooks.spawnBurst(bossPos, elemHex, 2, 2.5);
           if (this.stepTimer <= 0) {
             hooks.addShake(0.3);
@@ -421,12 +430,13 @@ export class BossAI {
 
       case 'leapSlam': {
         this.leapElapsed += dt * slowMod;
-        const u = Math.min(1, this.leapElapsed / Math.max(0.1, this.leapDuration));
+        const elapsedFraction=this.leapElapsed/this.leapDuration;
+        const u=THREE.MathUtils.clamp((elapsedFraction-.17)/.83,0,1);
         bossPos.x = THREE.MathUtils.lerp(this.leapStart.x, this.leapEnd.x, u);
         bossPos.z = THREE.MathUtils.lerp(this.leapStart.z, this.leapEnd.z, u);
-        // High dramatic giant arc into the air!
-        bossPos.y = Math.sin(u * Math.PI) * 5.2;
-        pose = 'leapAir';
+        const apex=boss.archetype==='golem'?1.85:boss.archetype==='draco'||boss.archetype==='serafim'?4.4:3.05;
+        bossPos.y=4*apex*u*(1-u);
+        pose=elapsedFraction<.17?'windup':'leapAir';
         if (u > 0.22 && u < 0.88 && !this.leapAirTriggered) {
           this.leapAirTriggered = true;
           hooks.playAnim('leapAir', 0.8);

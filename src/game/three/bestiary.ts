@@ -362,11 +362,14 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
           0.009,
         );
   }
+  const vertebrae: T.Group[] = [];
   if (snake) {
     for (let j = 0; j < 12; j++) {
       const t = j / 11;
+      const vertebra = group(body);
+      vertebrae.push(vertebra);
       oval(
-        body,
+        vertebra,
         j % 3 === 1 ? trim : shell,
         0.38 * Math.sin(t * 6),
         -1.95 + 2.65 * t,
@@ -422,8 +425,10 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
     if (dragon || beast) {
       for (let k = 0; k < 8; k++) {
         const radius = 0.36 - 0.034 * k;
+        const vertebra = group(body);
+        vertebrae.push(vertebra);
         pole(
-          body,
+          vertebra,
           k % 2 ? iron : cloth,
           [0.13 * k, 0.13 - 0.073 * k, -1.21 - 0.24 * k],
           [0.13 * (k + 1), 0.13 - 0.073 * (k + 1), -1.21 - 0.24 * (k + 1)],
@@ -1245,6 +1250,12 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
   model.scale.setScalar(scale);
   const weapon = model.getObjectByName("weapon");
   const mixer = new T.AnimationMixer(model);
+  let clock = 0,
+    land = 0,
+    flight = 0,
+    evade = 0,
+    coil = 0;
+  const mass = giant ? 1.55 : dragon ? 1.22 : spider ? 0.67 : beast ? 0.84 : 1;
   let stride = 0,
     twist = 0,
     reach = 0;
@@ -1278,15 +1289,44 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
     },
     isOneShotActive: () => progress < 1,
     update(dt, state) {
+      if (action.startsWith("attack")) rate = 1 / 1.13;
       progress = Math.min(1, progress + dt * rate);
+      clock += dt;
       const pose = state.bossPose,
-        t = state.elapsed;
+        t = clock;
+      const ease = T.MathUtils.damp;
+      land = ease(
+        land,
+        pose === "leapLand" ? 1 : 0,
+        pose === "leapLand" ? 24 : 7 / mass,
+        dt,
+      );
+      flight = ease(flight, pose === "leapAir" ? 1 : 0, 12, dt);
+      evade = ease(evade, pose === "evade" ? 1 : 0, 12, dt);
       const dead = action === "death" ? progress : 0;
       const recoil = action === "hurt" ? Math.sin(progress * PI) : 0;
-      const pulse = /attack|dash|monster|leapLand/i.test(action)
-        ? Math.sin(progress * PI)
-        : 0;
-      reach = T.MathUtils.damp(reach, pulse, 15, dt);
+      const combo = action.startsWith("attack");
+      const phaseSpeed =
+        root.userData.phase === 3 ? 1.18 : root.userData.phase === 2 ? 1.09 : 1;
+      const contact =
+        (action === "attack0" ? 0.78 : action === "attack1" ? 0.72 : 0.92) /
+        phaseSpeed;
+      const u = combo ? Math.min(1, progress / rate / contact) : progress;
+      const ramp = T.MathUtils.smoothstep;
+      coil = ease(
+        coil,
+        combo ? ramp(u, 0, 0.56) - ramp(u, 0.59, 0.83) : 0,
+        17,
+        dt,
+      );
+      const pulse = combo
+        ? ramp(u, 0.63, 0.94) * (1 - ramp(u, 0.97, 1))
+        : pose === "dash"
+          ? 1
+          : pose === "leapLand"
+            ? 0.65
+            : 0;
+      reach = ease(reach, pulse, pulse > reach ? 24 : 9 / mass, dt);
       const strike = reach;
       twist = T.MathUtils.damp(
         twist,
@@ -1301,29 +1341,57 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
         10,
         dt,
       );
-      gait += dt * Math.min(12, 4 + state.speed * 1.3);
+      gait += dt * Math.min(13, (1.6 + state.speed * 2.35) / mass);
       stride = T.MathUtils.damp(stride, state.moving ? 1 : 0, 8, dt);
       const step = stride * Math.sin(gait);
+      const breath = Math.sin((t * 2.3) / mass);
+      const compression =
+        land * (giant ? 0.37 : 0.22) +
+        charge * 0.13 +
+        coil * 0.085 +
+        evade * 0.1;
+      const sway = snake ? 0.31 * Math.sin(t * 2.7) : 0;
+      vertebrae.forEach((v, i) => {
+        const k = i / (vertebrae.length - 1);
+        if (snake) {
+          v.position.x =
+            -sway * (1 - k) +
+            0.29 * Math.sin(3 * t - 5 * k) * Math.sin(Math.PI * k);
+          v.position.z =
+            -(1 - k) * (0.76 * strike - 0.31 * coil) +
+            0.11 * Math.sin(3 * t - 4 * k);
+        } else {
+          v.position.x = k * 0.54 * Math.sin(t * 3.3 - 1.8 * k);
+          v.position.y = k * (0.18 * Math.cos(t * 3.3 - k) + 0.25 * flight);
+        }
+      });
       body.position.set(
-        snake ? 0.16 * Math.sin(t * 2) : 0,
+        snake ? sway : (giant ? 0.13 : 0.05) * step,
         height +
           (knight || king ? 0.21 : 0) +
           (floating ? 0.23 + 0.13 * Math.sin(t * 2) : 0.038 * Math.abs(step)) -
-          0.87 * dead,
-        0.23 * strike,
+          0.87 * dead -
+          compression +
+          0.025 * breath,
+        (snake ? 0.76 : beast ? 0.44 : 0.23) * strike -
+          (snake ? 0.31 : 0.12) * coil,
       );
       body.rotation.set(
         (beast ? 0.12 : knight ? 0.055 : 0) +
-          0.27 * strike -
+          (low ? 0.1 : 0.27) * strike +
+          0.16 * land -
+          0.15 * coil +
+          0.05 * flight -
           0.18 * charge -
           0.19 * recoil -
           dead * 1.08,
         twist,
-        dead * 0.45,
+        dead * 0.45 + 0.12 * evade * (state.strafeDir || 1) + 0.035 * step,
       );
-      helm.rotation.y = (knight ? 0.26 : 0) + 0.047 * Math.sin(t * 1.4);
+      helm.rotation.y =
+        (knight ? 0.26 : 0) + -0.46 * twist + 0.055 * Math.sin(t * 1.4);
       helm.rotation.x =
-        0.045 * Math.sin(t * 2.2) - 0.21 * charge + 0.32 * strike;
+        0.045 * Math.sin(t * 2.2) - 0.21 * charge + 0.32 * strike - 0.17 * land;
       mantle.position.y = 0.45 + 0.04 * Math.sin(t * 2) + 0.16 * phase;
       crest.scale.setScalar(1 + 0.15 * phase + 0.08 * charge);
       limbs.forEach((leg, i) => {
@@ -1340,28 +1408,51 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
                   gait + (spider ? i * 2.36 : i === 0 || i === 3 ? Math.PI : 0),
                 ),
             );
-        leg.rotation.x = k * (spider ? 0.19 : 0.39);
+        leg.rotation.x =
+          k * (spider ? 0.19 : 0.39) + flight * (i % 2 ? 0.52 : -0.33);
+        if (low || giant) {
+          const stance = low ? 0 : -0.45;
+          if (giant)
+            leg.position.y =
+              stance +
+              0.18 * Math.max(0, stride * Math.cos(gait + i * Math.PI));
+          leg.position.y += compression - 0.025 * breath;
+          if (low)
+            leg.position.y +=
+              leg.position.z * Math.sin(body.rotation.x) -
+              0.038 * Math.abs(step);
+        }
         leg.rotation.z = spider ? k * 0.12 : 0;
       });
       arms.forEach((arm, i) => {
         arm.rotation.x =
           (i ? -0.29 : -0.16) +
           (i ? 1 : -1) * step * 0.19 -
-          0.9 * charge -
+          0.9 * charge +
+          (giant ? 0.78 : 0.36) * coil +
+          (i ? -0.12 : 0.17) * breath -
           (i ? 0.47 : 1.25) * strike;
         arm.rotation.z = (i ? 1 : -1) * (0.08 + charge * 0.64 + dead * 0.56);
-        arm.rotation.y = (i ? 1 : -1) * strike * 0.58;
+        arm.rotation.y = (i ? 1 : -1) * (strike * 0.58 + evade * 0.22);
+        if (giant) arm.rotation.x += 0.38 * land - 0.48 * flight;
+        if (mage || angel)
+          arm.rotation.z +=
+            (i ? 1 : -1) *
+            (0.24 + 0.18 * Math.sin(t * 1.7 + i) + charge * 0.46);
       });
       if (weapon) {
         weapon.rotation.x =
           (mage || reaper ? 0.19 : 0.91) + 2.05 * strike + 0.48 * charge;
         weapon.rotation.z = 0.35 - 1.12 * strike;
       }
-      wings.forEach(
-        (w, i) =>
-          (w.rotation.y =
-            (i ? 1 : -1) * (0.48 + 0.29 * Math.sin(t * 3) + 0.21 * charge)),
-      );
+      wings.forEach((w, i) => {
+        const beat = Math.sin(t * (dragon ? 3.4 : 2.3));
+        w.rotation.y =
+          (i ? 1 : -1) * (0.48 + 0.24 * beat - 0.33 * flight + 0.34 * land);
+        w.rotation.z =
+          (i ? 1 : -1) *
+          (0.14 * beat + 0.25 * flight - 0.26 * land + 0.12 * charge);
+      });
       tails.forEach((panel, i) => {
         panel.rotation.x =
           0.08 +

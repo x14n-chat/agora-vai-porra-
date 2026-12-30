@@ -413,11 +413,28 @@ export function ashGuard(b: BossDef): RiggedEntity {
     duration = 0.4,
     wind = 0;
   const damp = T.MathUtils.damp;
+  // Foot targets are held in arena coordinates during the support part of each step.
+  const planted = legs.map(() => new T.Vector3());
+  const target = new T.Vector3(),
+    velocity = new T.Vector3(),
+    prev = new T.Vector3(),
+    local = new T.Vector3();
+  const inverse = new T.Quaternion();
+  let initialized = false,
+    landing = 0,
+    airborne = 0,
+    brake = 0,
+    follow = 0,
+    clothTurn = 0;
+  legs.forEach(({ foot, s }) => (foot.name = s < 0 ? "leftBoot" : "rightBoot"));
   const axis = new T.Vector3(0, 1, 0),
     dir = new T.Vector3(),
     relative = new T.Quaternion(),
     aim = new T.Quaternion(),
-    poseQ = new T.Quaternion();
+    poseQ = new T.Quaternion().setFromUnitVectors(
+      axis,
+      new T.Vector3(-0.74, -0.37, 0.52).normalize(),
+    );
   return {
     root,
     model,
@@ -448,7 +465,7 @@ export function ashGuard(b: BossDef): RiggedEntity {
         p = state.bossPose;
       const fall = action === "death" ? smooth(t, 0, 1) : 0;
       const hit = action === "hurt" ? sin(t * PI) : 0;
-      const cut = action.startsWith("attack"),
+      const cut = action.startsWith("attack") && t < 1,
         over = action === "attack2",
         reverse = action === "attack1" ? -1 : 1;
       const prep = cut ? smooth(t, 0, 0.57) - smooth(t, 0.6, 0.87) : 0;
@@ -456,23 +473,56 @@ export function ashGuard(b: BossDef): RiggedEntity {
         ? smooth(t, 0.61, 0.9) * (1 - smooth(t, 0.94, 1) * 0.22)
         : 0;
       const dash = p === "dash" ? 1 : 0;
+      // The torso recovers after the blade passes through, even without another attack.
+      follow = damp(follow, swing * reverse, dt > 0 && swing ? 28 : 7, dt);
+      clothTurn = damp(clothTurn, follow, 5, dt);
+      landing = damp(
+        landing,
+        p === "leapLand" ? 1 : 0,
+        p === "leapLand" ? 23 : 6,
+        dt,
+      );
+      airborne = damp(airborne, p === "leapAir" ? 1 : 0, 16, dt);
+      brake = damp(brake, p === "evade" ? 1 : 0, 13, dt);
       wind = damp(
         wind,
         p === "cast" || p === "windup" || p === "leapAir" ? 1 : 0,
         9,
         dt,
       );
-      walk = damp(walk, state.moving ? 1 : 0, 9, dt);
-      gait += dt * Math.min(10, 2.9 + state.speed * 1.85);
+      if (!initialized) prev.copy(root.position);
+      local.subVectors(root.position, prev).setY(0);
+      prev.copy(root.position);
+      const distance = local.length() / model.scale.x;
+      const moving = state.moving && p !== "leapAir";
+      const speed = dt > 0 ? Math.min(9, distance / dt) : 0;
+      if (dt > 0)
+        velocity.lerp(
+          local.multiplyScalar(1 / dt).clampLength(0, 9),
+          1 - Math.exp(-16 * dt),
+        );
+      walk = damp(walk, moving ? Math.min(1, speed * 0.65) : 0, 12, dt);
+      gait += Math.min(0.75, (distance * PI) / (royal ? 0.86 : 0.92));
       const step = sin(gait) * walk;
-      const turn = reverse * (0.86 * prep - 1.04 * swing);
+      const turn = reverse * 0.86 * prep - 1.04 * follow;
+      hip.position.x =
+        0.066 * cos(gait) * walk - 0.075 * brake * (state.strafeDir || 1);
+      hip.position.z = damp(
+        hip.position.z,
+        -0.13 * prep + 0.18 * Math.abs(follow) - 0.13 * brake,
+        14,
+        dt,
+      );
       hip.position.y = damp(
         hip.position.y,
-        1.72 -
+        1.645 -
+          0.28 * landing -
+          0.18 * brake -
+          0.11 * wind -
           0.1 * prep -
-          0.14 * swing -
-          0.07 * walk +
-          0.05 * Math.abs(step) -
+          0.14 * Math.abs(follow) -
+          0.12 * walk +
+          0.035 * Math.abs(step) -
           1.27 * fall,
         17,
         dt,
@@ -495,9 +545,11 @@ export function ashGuard(b: BossDef): RiggedEntity {
           0.04 * sin(2 * time) +
           0.19 * walk -
           0.18 * prep +
-          0.38 * swing -
+          0.38 * Math.abs(follow) +
+          0.36 * landing -
+          0.25 * brake -
           0.26 * hit +
-          0.32 * dash +
+          0.17 * dash +
           1.3 * fall,
         18,
         dt,
@@ -505,14 +557,68 @@ export function ashGuard(b: BossDef): RiggedEntity {
       head.rotation.y = -0.71 * (hip.rotation.y + spine.rotation.y);
       head.rotation.x =
         -0.095 - 0.44 * spine.rotation.x + 0.055 * sin(time * 1.7);
-      for (const { thigh, shin, foot, s } of legs) {
-        const lift = Math.max(0, s * cos(gait)) * walk;
-        thigh.rotation.x =
-          -0.255 - 0.18 * s - s * step * 0.58 - 0.42 * lift - 0.54 * fall;
-        thigh.rotation.z = s * 0.14;
-        shin.rotation.x = 0.46 + 0.74 * lift + 0.98 * fall;
-        foot.rotation.x = -thigh.rotation.x - shin.rotation.x + 0.24 * lift;
+      inverse.copy(root.quaternion).invert();
+      for (const [i, { thigh, shin, foot, s }] of legs.entries()) {
+        const cycle = (gait / (2 * PI) + i * 0.5) % 1;
+        const u = smooth(cycle, 0.5, 1);
+        const lift = walk * sin(PI * u);
+        const anchor = planted[i];
+        target
+          .set(s * 0.39, 0, s * 0.19)
+          .multiplyScalar(model.scale.x)
+          .applyQuaternion(root.quaternion)
+          .add(root.position);
+        target.y = 0;
+        if (
+          !initialized ||
+          anchor.distanceTo(target) > 1.1 * model.scale.x ||
+          airborne > 0.2
+        )
+          anchor.copy(target);
+        else if (cycle > 0.5 && moving) {
+          target.addScaledVector(
+            velocity,
+            Math.min(0.13, 0.39 / Math.max(1, speed)),
+          );
+          anchor.lerp(target, 1 - Math.exp(-dt * (8 + 28 * u)));
+        } else if (!moving) anchor.lerp(target, 1 - Math.exp(-dt * 6));
+        local
+          .subVectors(anchor, root.position)
+          .applyQuaternion(inverse)
+          .divideScalar(model.scale.x);
+        local.y = 0.2 + 0.22 * lift + airborne * (i ? 0.28 : 0.51);
+        local
+          .sub(hip.position)
+          .applyAxisAngle(axis, -hip.rotation.y)
+          .sub(thigh.position);
+        // Solve the triangle formed by the thigh, shin and ankle, with the knee facing forward.
+        const vertical = Math.hypot(local.x, local.y);
+        const d = T.MathUtils.clamp(local.length(), 0.08, 1.5699);
+        const bend = Math.acos(
+          T.MathUtils.clamp(
+            (d * d - 0.8 ** 2 - 0.77 ** 2) / (2 * 0.8 * 0.77),
+            -1,
+            1,
+          ),
+        );
+        const pitch =
+          -Math.atan2(local.z, vertical) -
+          Math.atan2(0.77 * sin(bend), 0.8 + 0.77 * cos(bend));
+        thigh.rotation.set(
+          pitch * (1 - fall) - 1.06 * fall,
+          0,
+          Math.atan2(local.x, -local.y) * (1 - fall),
+          "ZXY",
+        );
+        shin.rotation.x = bend * (1 - fall) + 1.72 * fall;
+        foot.quaternion
+          .copy(thigh.quaternion)
+          .multiply(shin.quaternion)
+          .invert();
+        foot.rotateY(-hip.rotation.y + s * 0.11);
+        foot.rotateX(0.23 * lift + 0.45 * airborne);
       }
+      initialized = true;
       for (const { arm, elbow, hand, s } of arms) {
         const weapon = s < 0;
         arm.rotation.x = damp(
@@ -552,9 +658,9 @@ export function ashGuard(b: BossDef): RiggedEntity {
         .multiply(arms[0].arm.quaternion)
         .multiply(arms[0].elbow.quaternion)
         .multiply(arms[0].hand.quaternion);
-      dir.set(-0.74, -0.49, 0.52);
+      dir.set(-0.74, -0.37 + 0.12 * walk + 0.17 * landing, 0.52);
       if (cut) {
-        const u = smooth(t, 0.54, 0.97);
+        const u = smooth(t, 0.61, 1);
         const arc = (u - 0.8) * 2.4 * reverse;
         if (over) dir.set(-0.14, Math.cos(u * 2.03), Math.sin(u * 2.03));
         else dir.set(sin(arc), 0.52 - 0.78 * u, cos(arc));
@@ -573,7 +679,10 @@ export function ashGuard(b: BossDef): RiggedEntity {
           const u = (i % 6) / 5 - 0.5,
             v = Math.floor(i / 6) / 12,
             theta =
-              a + w * u + 0.28 * v * v * sin(3 * time + a) + 0.27 * turn * v;
+              a +
+              w * u +
+              0.28 * v * v * sin(3 * time + a) +
+              (0.16 * prep - 0.36 * clothTurn) * v;
           const r =
             0.373 +
             0.37 * v +
@@ -584,7 +693,12 @@ export function ashGuard(b: BossDef): RiggedEntity {
             sin(theta) * r,
             0.15 - v * h + 0.12 * v * v * sin((i % 6) * 7 + a * 21),
             -cos(theta) * r -
-              v * v * (0.12 + 0.48 * walk + 0.15 * sin(time * 3 + a)),
+              v *
+                v *
+                (0.12 +
+                  0.48 * walk +
+                  0.21 * airborne +
+                  0.15 * sin(time * 3 + a)),
           );
         }
         pos.needsUpdate = true;

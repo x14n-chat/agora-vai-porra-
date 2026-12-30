@@ -1430,6 +1430,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
         const timeScale = slowMoTimer > 0 ? 0.34 : speedMult;
 
         let dt = rawDt * timeScale;
+        let bossDt=0;
         elapsed += rawDt;
 
         if (hitstopTimer > 0) {
@@ -1641,13 +1642,14 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
             heroPos.z *= 15.4 / hr;
           }
 
-          // Souls-like Boss AI: strafing footwork, backsteps, 3-hit combos, dash lunges, aerial leaps & spin flurries!
+        // Souls-like Boss AI: strafing footwork, backsteps, 3-hit combos, dash lunges, aerial leaps & spin flurries!
           if (p.mode === 'combat' && !hasStatus(bossStatuses, 'atordoamento')) {
             const slowMod = hasStatus(bossStatuses, 'congelamento')
               ? 0.58
               : hasStatus(bossStatuses, 'paralisia')
                 ? 0.75
                 : 1;
+            bossDt=dt*slowMod;
             if (bossCasting) {
               bossCasting.remaining -= dt * slowMod;
               if (bossCasting.remaining <= 0) bossCasting = null;
@@ -1671,10 +1673,11 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
             bossStrafeDir = res.strafeDir;
           }
 
+          if(hasStatus(bossStatuses, 'atordoamento')) bossDt=0;
           // Update Ground Telegraph Warning Zones
           for (let i = telegraphs.length - 1; i >= 0; i--) {
             const t = telegraphs[i];
-            t.remaining -= dt;
+            t.remaining -= bossDt;
             const prog = Math.min(1, 1 - t.remaining / Math.max(0.05, t.duration));
             t.fillMesh.scale.setScalar(0.08 + prog * 0.92);
             if (t.remaining <= 0) {
@@ -1735,7 +1738,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
           bossRig.root.rotation.y = bossYaw;
           bossRig.auraRing.position.y = 0.05 - bossPos.y;
           bossRig.root.userData.phase = bossPhase;
-          bossRig.update(rawDt, {
+          bossRig.update(bossHp<=0?rawDt:bossDt, {
             moving: bossMoving,
             speed: bossSpeed,
             flash: bossFlash,
