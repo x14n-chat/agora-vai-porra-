@@ -1,1 +1,155 @@
 @import "tailwindcss";
+
+@theme {
+  --font-display: "Cinzel", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #08090c;
+    color: #ece6dc;
+    font-family: var(--font-sans);
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-mono-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ornate dark-fantasy panel borders without backdrop-filter over WebGL */
+.obsidian-panel {
+  background: linear-gradient(180deg, rgba(16, 17, 22, 0.96) 0%, rgba(10, 11, 15, 0.98) 100%);
+  border: 1px solid rgba(196, 158, 92, 0.28);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(235, 204, 148, 0.14);
+}
+
+.obsidian-surface {
+  background: rgba(14, 15, 20, 0.92);
+  border: 1px solid rgba(196, 158, 92, 0.22);
+}
+
+.obsidian-btn {
+  background: linear-gradient(180deg, rgba(36, 32, 28, 0.95) 0%, rgba(20, 18, 17, 0.96) 100%);
+  border: 1px solid rgba(196, 158, 92, 0.32);
+  color: #efe5d2;
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.obsidian-btn:hover:not(:disabled) {
+  border-color: rgba(226, 186, 114, 0.78);
+  color: #fff6e6;
+  background: linear-gradient(180deg, rgba(54, 45, 34, 0.96) 0%, rgba(28, 23, 19, 0.98) 100%);
+}
+
+.obsidian-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.obsidian-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.obsidian-btn-primary {
+  background: linear-gradient(180deg, rgba(168, 120, 52, 0.96) 0%, rgba(108, 70, 26, 0.98) 100%);
+  border: 1px solid rgba(242, 206, 138, 0.72);
+  color: #fffaf0;
+  box-shadow: 0 8px 28px rgba(154, 98, 30, 0.28), inset 0 1px 0 rgba(255, 234, 188, 0.36);
+  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), filter 140ms ease, border-color 140ms ease;
+}
+
+.obsidian-btn-primary:hover:not(:disabled) {
+  filter: brightness(1.1);
+  border-color: rgba(255, 228, 174, 0.95);
+}
+
+.obsidian-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+/* Custom thin scrollbars inside modals */
+.dark-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.dark-scroll::-webkit-scrollbar-track {
+  background: rgba(8, 9, 12, 0.6);
+}
+
+.dark-scroll::-webkit-scrollbar-thumb {
+  background: rgba(196, 158, 92, 0.35);
+  border-radius: 3px;
+}
+
+.dark-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(226, 186, 114, 0.6);
+}
+
+@keyframes floatDamage {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 6px) scale(0.84);
+  }
+  14% {
+    opacity: 1;
+    transform: translate(-50%, -14px) scale(1.08);
+  }
+  65% {
+    opacity: 1;
+    transform: translate(-50%, -44px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -68px) scale(0.92);
+  }
+}
+
+.floating-combat-text {
+  animation: floatDamage 920ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.92), 0 0 2px rgba(0, 0, 0, 1);
+}
+
+@keyframes bannerFade {
+  0% { opacity: 0; transform: translateY(-10px); }
+  15% { opacity: 1; transform: translateY(0); }
+  80% { opacity: 1; transform: translateY(0); }
+  100% { opacity: 0; transform: translateY(-8px); }
+}
+
+.cinematic-banner {
+  animation: bannerFade 2600ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes liquidWave {
+  0% { transform: translateX(0); }
+  100% { transform: translateX(-50%); }
+}
+
+.globe-wave {
+  animation: liquidWave 5.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .globe-wave,
+  .floating-combat-text,
+  .cinematic-banner {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
