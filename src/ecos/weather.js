@@ -144,6 +144,10 @@ export function createWeather(scene) {
   return {
     setBiome,
     update,
+    setVisible(v) {
+      points.visible = v !== false;
+      fireflies.visible = v !== false;
+    },
     setReduced(v) { reduced = v === true; },
     setQuality(q) { perfTier = q || 'balanced'; }
   };

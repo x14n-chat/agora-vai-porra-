@@ -1,0 +1,342 @@
+:root {
+  color-scheme: dark;
+  --bg: #070c12;
+  --panel: #101923;
+  --panel-2: #0c141d;
+  --line: rgba(255, 255, 255, 0.09);
+  --text: #e9f0f7;
+  --muted: #93a4b6;
+  --gold: #ffb347;
+  --gold-deep: #e07300;
+}
+
+* { box-sizing: border-box; }
+
+html, body { margin: 0; }
+
+body {
+  min-height: 100vh;
+  background:
+    radial-gradient(1100px 500px at 50% -10%, #16324a 0%, transparent 60%),
+    radial-gradient(800px 420px at 85% 110%, #3a1d05 0%, transparent 55%),
+    var(--bg);
+  color: var(--text);
+  font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+  line-height: 1.5;
+}
+
+#budokai {
+  width: min(1180px, 100% - 32px);
+  margin: 0 auto;
+  padding: 28px 0 56px;
+}
+
+.hero .eyebrow {
+  letter-spacing: 0.28em;
+  font-size: 0.72rem;
+  color: var(--gold);
+  text-transform: uppercase;
+  margin: 0 0 6px;
+  font-weight: 700;
+}
+
+.hero h1 {
+  margin: 0;
+  font-size: clamp(1.6rem, 3.2vw, 2.5rem);
+  font-family: Georgia, "Times New Roman", serif;
+  letter-spacing: 0.01em;
+}
+
+.hero h1 span {
+  display: block;
+  font-size: 0.62em;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.hero .lede {
+  max-width: 76ch;
+  color: #c4d2e0;
+  margin: 12px 0 0;
+}
+
+.hero .lede strong { color: var(--gold); }
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 22px 36px;
+  margin: 22px 0 18px;
+}
+
+.control-block h2 {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.2em;
+  color: var(--muted);
+  margin: 0 0 8px;
+  font-weight: 700;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.chip {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  padding: 7px 13px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 0.86rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.chip:hover { border-color: rgba(255, 179, 71, 0.5); }
+.chip:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+
+.chip[data-kind="char"][aria-pressed="true"] {
+  background: linear-gradient(180deg, #ffbb55, #e88a1c);
+  border-color: #ffcf85;
+  color: #2a1600;
+  font-weight: 600;
+}
+
+.phase-chip i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--c);
+  box-shadow: 0 0 8px var(--c);
+}
+
+.phase-chip[aria-pressed="true"] {
+  border-color: var(--c);
+  background: color-mix(in srgb, var(--c) 16%, var(--panel));
+  font-weight: 600;
+}
+
+.phase-chip[aria-pressed="false"] { opacity: 0.45; }
+
+.board {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 320px;
+  gap: 20px;
+  align-items: start;
+}
+
+.map-card {
+  background:
+    radial-gradient(620px 420px at 50% 40%, rgba(37, 74, 110, 0.35), transparent 70%),
+    var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 12px 12px 8px;
+}
+
+#map {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.map-hint {
+  margin: 4px 6px 8px;
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+.map-hint kbd {
+  background: #1a2430;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  padding: 1px 5px;
+  font-size: 0.75rem;
+}
+
+.details {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  padding: 16px 18px;
+  position: sticky;
+  top: 16px;
+}
+
+.details h2 {
+  margin: 0 0 10px;
+  font-size: 1.05rem;
+  letter-spacing: 0.04em;
+}
+
+.detail-group { margin-bottom: 14px; }
+
+.detail-phase {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.detail-phase i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--c);
+  flex: none;
+}
+
+.cell-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cell-btn {
+  appearance: none;
+  font: inherit;
+  font-size: 0.82rem;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--text);
+  padding: 4px 9px;
+  cursor: pointer;
+}
+
+.cell-btn:hover { border-color: var(--gold); }
+.cell-btn:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.cell-btn[aria-current="true"] {
+  border-color: var(--gold);
+  background: rgba(255, 179, 71, 0.15);
+}
+
+.detail-list {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.detail-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.9rem;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.phase-tag {
+  font-size: 0.7rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid currentColor;
+  color: var(--c);
+  white-space: nowrap;
+}
+
+.stat-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 0.86rem;
+  padding: 7px 0;
+  border-bottom: 1px dashed var(--line);
+}
+
+.total-line { border-bottom: none; }
+
+.details .empty {
+  color: var(--muted);
+  font-size: 0.84rem;
+  margin: 10px 0 0;
+}
+
+/* Mapa SVG */
+.axis-label {
+  fill: #9fb3c8;
+  font: 600 18px "Segoe UI", system-ui, sans-serif;
+  letter-spacing: 0.06em;
+}
+
+.grid-line {
+  stroke: rgba(255, 255, 255, 0.22);
+  stroke-width: 2;
+}
+
+.cell {
+  cursor: pointer;
+  outline: none;
+}
+
+.cell-dot { fill: rgba(255, 255, 255, 0.35); }
+
+.cell-hit {
+  fill: transparent;
+  pointer-events: all;
+}
+
+.cell-glow {
+  fill: rgba(255, 179, 71, 0.14);
+  stroke: rgba(255, 179, 71, 0.55);
+  stroke-width: 1.5;
+  opacity: 0;
+  transition: opacity 0.15s;
+  pointer-events: none;
+}
+
+.cell.hot .cell-glow,
+.cell.pinned .cell-glow,
+.cell:focus-visible .cell-glow { opacity: 1; }
+
+.cell.pinned .cell-glow {
+  stroke: var(--gold);
+  stroke-width: 2.5;
+  fill: rgba(255, 179, 71, 0.2);
+}
+
+.ball { filter: drop-shadow(0 0 6px rgba(255, 170, 60, 0.6)); }
+.ball-ring { pointer-events: none; }
+
+.badge { pointer-events: none; }
+
+.badge-bg {
+  fill: #1a2430;
+  stroke: rgba(255, 255, 255, 0.4);
+  stroke-width: 2;
+}
+
+.badge-count {
+  fill: #fff;
+  font: 700 16px "Segoe UI", system-ui, sans-serif;
+}
+
+.phase-label {
+  font: 700 12px "Segoe UI", system-ui, sans-serif;
+  letter-spacing: 0.04em;
+}
+
+@media (max-width: 900px) {
+  .board { grid-template-columns: 1fr; }
+  .details { position: static; }
+}

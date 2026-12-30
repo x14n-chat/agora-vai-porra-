@@ -6,7 +6,7 @@ import { GROUND_Y } from './terrain.js';
 export const CHECKPOINT = { x: 0, z: 0 };
 export const ENEMY_SPAWNS = [];
 
-export function createTerrestrialWorld(scene) {
+export function createTerrestrialWorld(scene, opts = null) {
   const world = {
     half: Infinity,
     area: 'ground',
@@ -23,7 +23,7 @@ export function createTerrestrialWorld(scene) {
     groundBoxes: [],
     groundEllipses: []
   };
-  const core = createPlanicie(scene, world);
+  const core = createPlanicie(scene, world, opts);
 
   const bossCore = BOSS_SITE;
   const bossPedestalsPos = [
@@ -40,6 +40,7 @@ export function createTerrestrialWorld(scene) {
 
   return {
     world,
+    root: core.root,
     bossRoot,
     bossCore,
     bossPedestalsPos,
@@ -64,6 +65,7 @@ export function createTerrestrialWorld(scene) {
     attachCombat() {},
     resetCivilization() {},
     setPerf(opts) { core.setPerf?.(opts); },
+    setDebugVisible(opts) { core.setDebugVisible?.(opts); },
     update(dt, viewerPos = null) { core.update(dt, viewerPos); }
   };
 }

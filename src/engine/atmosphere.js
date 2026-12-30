@@ -39,7 +39,10 @@ uniform float time;
 varying vec3 vDirection;
 
 float hash(vec2 p) {
-  return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+  // Hash sem sin(): o hash fract(sin(dot))*43758 cria faixas em GPUs D3D/ANGLE.
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
 }
 float noise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
@@ -75,7 +78,9 @@ void main() {
 
   // Estrelas cintilantes à noite.
   if (night > 0.2 && d.y > 0.04) {
-    vec2 starGrid = vec2(atan(d.z, d.x), asin(clamp(d.y, -1.0, 1.0))) * 29.0;
+    // Direção horizontal normalizada em vez de atan(): contínua em toda a volta (sem costura em ±PI).
+    vec2 hDir = d.xz / max(length(d.xz), 0.001);
+    vec2 starGrid = hDir * 29.0 + vec2(asin(clamp(d.y, -1.0, 1.0)) * 29.0, 0.0);
     vec2 cell = floor(starGrid);
     float density = hash(cell);
     vec2 center = vec2(hash(cell + 19.0), hash(cell - 7.0)) * 0.56 + 0.22;
@@ -99,8 +104,10 @@ void main() {
     color = mix(color, col1, mask1 * 0.82);
 
     // Camada de horizonte tipo cumulus gigantes (como em Dragon Ball Z!)
-    float ang = atan(d.z, d.x);
-    float billow = fbm(vec2(ang * 3.1 + time * 0.009, d.y * 5.2 + 2.4));
+    // Usa a direção horizontal normalizada (círculo contínuo) em vez de atan(),
+    // que tinha descontinuidade em ±PI e desenhava uma costura vertical no céu.
+    vec2 hDir = d.xz / max(length(d.xz), 0.001);
+    float billow = fbm(hDir * 3.1 + vec2(time * 0.018, time * 0.007) + vec2(2.4, d.y * 5.2));
     float puffEdge = 0.12 + billow * 0.22;
     float wall = (1.0 - smoothstep(puffEdge - 0.035, puffEdge + 0.015, d.y)) * smoothstep(0.01, 0.08, d.y);
     float puffLit = smoothstep(0.36, 0.64, billow + (d.y - 0.09) * 1.35);
@@ -159,6 +166,33 @@ export function createAtmosphere(scene, camera, renderer, hemisphere, sun) {
   let biomeMix = 0;
   let clock = 0;
 
+  // Ambiente HDRI procedural: PMREM gerado a partir do próprio shader do céu.
+  const envScene = new THREE.Scene();
+  const envSky = new THREE.Mesh(sky.geometry, material);
+  envSky.frustumCulled = false;
+  envScene.add(envSky);
+  let pmrem = null;
+  let envRT = null;
+  let envHour = -999;
+  let envDirty = true;
+
+  function refreshEnvironment() {
+    try {
+      if (!pmrem) pmrem = new THREE.PMREMGenerator(renderer);
+      envSky.updateMatrixWorld();
+      const next = pmrem.fromScene(envScene, 0, 0.1, 600);
+      scene.environment = next.texture;
+      scene.environmentIntensity = 0.5 * (1 - nightFactor * 0.45);
+      if (envRT) envRT.dispose();
+      envRT = next;
+      envDirty = false;
+      envHour = currentHour;
+    } catch {
+      envDirty = false;
+      envHour = currentHour;
+    }
+  }
+
   function applyFogWithBiome() {
     if (biomeMix > 0.001 && scene.fog?.color) {
       scene.fog.color.lerp(_biomeTint, biomeMix * (1 - nightFactor * 0.72));
@@ -167,6 +201,7 @@ export function createAtmosphere(scene, camera, renderer, hemisphere, sun) {
 
   function apply(name) {
     const p = Object.hasOwn(presets, name) ? presets[name] : presets.day;
+    envDirty = true;
     currentHour = name === 'night' ? 0.5 : name === 'golden' ? 17.8 : 11.5;
     nightFactor = name === 'night' ? 1 : 0;
     uniforms.night.value = nightFactor;
@@ -188,7 +223,12 @@ export function createAtmosphere(scene, camera, renderer, hemisphere, sun) {
   }
 
   function setTimeOfDay(hour) {
-    currentHour = ((Number(hour) % 24) + 24) % 24;
+    const next = ((Number(hour) % 24) + 24) % 24;
+    // Saltos grandes (troca de preset) atualizam o ambiente na hora; a deriva
+    // lenta do ciclo diário usa um limiar mais espaçado no update().
+    const jump = Math.abs(next - currentHour);
+    if (jump > 0.05 && jump < 23.9) envDirty = true;
+    currentHour = next;
     let a = TIME_KEYS[0], b = TIME_KEYS[TIME_KEYS.length - 1];
     for (let i = 0; i < TIME_KEYS.length - 1; i++) {
       if (currentHour >= TIME_KEYS[i].h && currentHour <= TIME_KEYS[i + 1].h) {
@@ -239,12 +279,23 @@ export function createAtmosphere(scene, camera, renderer, hemisphere, sun) {
     apply,
     setTimeOfDay,
     setBiomeFog,
+    get sky() { return sky; },
     get hour() { return currentHour; },
     get nightFactor() { return nightFactor; },
+    get sunDirection() { return uniforms.sunDirection.value; },
+    get sunColor() { return uniforms.sunColor.value; },
     update: (dt = 0.016) => {
       clock += Math.min(0.1, Math.max(0, dt));
       uniforms.time.value = clock;
       sky.position.copy(camera.position);
+      if (envDirty || Math.abs(currentHour - envHour) > 0.5) refreshEnvironment();
+    },
+    dispose: () => {
+      if (envRT) { envRT.dispose(); envRT = null; }
+      if (pmrem) { pmrem.dispose(); pmrem = null; }
+      scene.environment = null;
+      sky.geometry.dispose();
+      material.dispose();
     }
   };
 }

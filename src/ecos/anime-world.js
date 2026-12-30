@@ -5,6 +5,8 @@ import {
   ANIME_ROADS, ANIME_WATERFALL, ANIME_WATER_POOLS, MESA_PLATEAUS, MOUNTAIN_BASE_SCALE,
   distToSegment, isBlockedBySolid, isClearZone, isInWaterPool, seededRng
 } from './anime-layout.js';
+import { GLSL_NOISE, createNoiseNormalMap } from '../engine/procedural-noise.js';
+import { createPlanarReflection } from '../engine/planar-reflection.js';
 
 // Cenário 3D estilo anime cel-shading inspirado em Dragon Ball Z: Kakarot.
 // Totalmente procedural (sem assets externos), otimizado com InstancedMesh e shaders GLSL leves.
@@ -281,24 +283,9 @@ function makeRoundedMountainGeometry(radius, height, plateau = 0.25, seed = 1) {
   return geo;
 }
 
-function makePollenTexture() {
-  if (typeof document === 'undefined') return null;
-  const c = document.createElement('canvas');
-  c.width = 32; c.height = 32;
-  const ctx = c.getContext('2d');
-  if (!ctx) return null;
-  const g = ctx.createRadialGradient(16, 16, 1, 16, 16, 15);
-  g.addColorStop(0, 'rgba(255,252,216,1)');
-  g.addColorStop(0.45, 'rgba(255,244,180,0.62)');
-  g.addColorStop(1, 'rgba(255,238,160,0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 32, 32);
-  const tex = new THREE.CanvasTexture(c);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  return tex;
-}
-
-export function createAnimeWorld(scene, world = null) {
+export function createAnimeWorld(scene, world = null, opts = {}) {
+  const rendererRef = opts?.renderer || null;
+  const cameraRef = opts?.camera || null;
   const root = new THREE.Group();
   root.name = 'AnimeWorldRoot';
   root.position.y = GROUND_Y;
@@ -325,6 +312,16 @@ export function createAnimeWorld(scene, world = null) {
   const roadTex = makeRoadTexture();
   const rockTex = makeRockTexture();
 
+  // Normal maps procedurais (ruído tileável) para dar relevo ao cel-shading.
+  const groundNormal = createNoiseNormalMap({ size: 256, cells: 8, strength: 2.2, seed: 11 });
+  groundNormal.repeat.set(34, 34);
+  const roadNormal = createNoiseNormalMap({ size: 256, cells: 6, strength: 1.6, seed: 23 });
+  roadNormal.repeat.set(1, 1);
+  const rockNormal = createNoiseNormalMap({ size: 256, cells: 6, strength: 3.0, seed: 37, scaleY: 3 });
+  rockNormal.repeat.set(3, 2);
+  const capNormal = createNoiseNormalMap({ size: 256, cells: 8, strength: 1.4, seed: 41 });
+  capNormal.repeat.set(8, 8);
+
   // --- Materiais compartilhados em cel-shading ---
   const outlineMat = new THREE.MeshBasicMaterial({
     color: 0x26201a,
@@ -334,13 +331,17 @@ export function createAnimeWorld(scene, world = null) {
   const groundMat = new THREE.MeshToonMaterial({
     color: 0x46b849,
     map: meadowTex,
-    gradientMap: toonGrad
+    gradientMap: toonGrad,
+    normalMap: groundNormal,
+    normalScale: new THREE.Vector2(0.85, 0.85)
   });
 
   const roadMat = new THREE.MeshToonMaterial({
     color: 0xd1ad73,
     map: roadTex,
     gradientMap: toonGrad,
+    normalMap: roadNormal,
+    normalScale: new THREE.Vector2(0.65, 0.65),
     transparent: true,
     depthWrite: false,
     polygonOffset: true,
@@ -351,17 +352,23 @@ export function createAnimeWorld(scene, world = null) {
   const cliffMat = new THREE.MeshToonMaterial({
     color: 0x80725f,
     map: rockTex,
-    gradientMap: toonGrad
+    gradientMap: toonGrad,
+    normalMap: rockNormal,
+    normalScale: new THREE.Vector2(1.1, 1.1)
   });
   const cliffDarkMat = new THREE.MeshToonMaterial({
     color: 0x52483b,
     map: rockTex,
-    gradientMap: toonGrad
+    gradientMap: toonGrad,
+    normalMap: rockNormal,
+    normalScale: new THREE.Vector2(1.1, 1.1)
   });
   const capMat = new THREE.MeshToonMaterial({
     color: 0x55c44d,
     map: meadowTex,
-    gradientMap: toonGrad
+    gradientMap: toonGrad,
+    normalMap: capNormal,
+    normalScale: new THREE.Vector2(0.6, 0.6)
   });
   const trunkMat = new THREE.MeshToonMaterial({
     color: 0x6b4426,
@@ -384,7 +391,9 @@ export function createAnimeWorld(scene, world = null) {
   const stoneBridgeMat = new THREE.MeshToonMaterial({
     color: 0xa8a397,
     map: rockTex,
-    gradientMap: toonGrad
+    gradientMap: toonGrad,
+    normalMap: rockNormal,
+    normalScale: new THREE.Vector2(0.9, 0.9)
   });
   const woodRailMat = new THREE.MeshToonMaterial({
     color: 0x5c3a1f,
@@ -404,12 +413,15 @@ export function createAnimeWorld(scene, world = null) {
     root.add(mesh);
   }
 
-  // --- 3. Água estilizada anime (GLSL com reflexo, ondas e espuma na margem!) ---
+  // --- 3. Água estilizada anime (GLSL com reflexo planar, ondas procedurais e espuma na margem!) ---
   const waterUniforms = {
     uTime: { value: 0 },
     uShallow: { value: new THREE.Color(0x38e5f2) },
     uDeep: { value: new THREE.Color(0x1182c9) },
-    uNight: { value: 0 }
+    uNight: { value: 0 },
+    uReflectionMap: { value: null },
+    uReflectionMatrix: { value: new THREE.Matrix4() },
+    uReflect: { value: 0 }
   };
   const waterMat = new THREE.ShaderMaterial({
     uniforms: waterUniforms,
@@ -438,11 +450,23 @@ export function createAnimeWorld(scene, world = null) {
       uniform vec3 uShallow;
       uniform vec3 uDeep;
       uniform float uNight;
+      uniform sampler2D uReflectionMap;
+      uniform mat4 uReflectionMatrix;
+      uniform float uReflect;
       varying vec2 vUv;
       varying vec3 vWorldPos;
-
+      ${GLSL_NOISE}
       float wave(vec2 p) {
         return sin(p.x * 1.1 + uTime * 1.8) * cos(p.y * 1.3 - uTime * 1.4);
+      }
+
+      vec2 rippleGrad(vec2 p) {
+        float e = 0.18;
+        vec2 drift = vec2(uTime * 0.23, -uTime * 0.16);
+        float h0 = pnFbm(p * 0.85 + drift);
+        float hx = pnFbm((p + vec2(e, 0.0)) * 0.85 + drift);
+        float hy = pnFbm((p + vec2(0.0, e)) * 0.85 + drift);
+        return vec2(hx - h0, hy - h0) / e;
       }
 
       void main() {
@@ -455,6 +479,24 @@ export function createAnimeWorld(scene, world = null) {
         float caustic = smoothstep(0.55, 0.9, ripple);
 
         vec3 col = mix(uDeep, uShallow, smoothstep(0.0, 0.82, dist) + caustic * 0.14);
+
+        // Ondas procedurais: distorcem o reflexo e criam um brilho especular sutil.
+        vec2 grad = rippleGrad(vWorldPos.xz * 0.55);
+        float glint = smoothstep(0.35, 0.95, pnNoise(vWorldPos.xz * 1.7 + vec2(uTime * 0.6, -uTime * 0.4)));
+
+        if (uReflect > 0.001) {
+          vec4 rp = uReflectionMatrix * vec4(vWorldPos.x + grad.x * 0.55, vWorldPos.y, vWorldPos.z + grad.y * 0.55, 1.0);
+          if (rp.w > 0.0) {
+            vec2 ruv = rp.xy / max(rp.w, 0.0001);
+            vec3 refl = texture2D(uReflectionMap, clamp(ruv, vec2(0.003), vec2(0.997))).rgb;
+            vec3 viewDir = normalize(cameraPosition - vWorldPos);
+            float fres = pow(1.0 - clamp(viewDir.y, 0.0, 1.0), 2.4);
+            float weight = (0.18 + fres * 0.62) * uReflect;
+            col = mix(col, refl, clamp(weight, 0.0, 0.72));
+          }
+        }
+        col += vec3(1.0, 0.98, 0.92) * glint * 0.07 * (1.0 - uNight * 0.6);
+
         // Reflexo suave e espuma animada na borda
         float foam = smoothstep(0.84, 0.96, dist + sin(uTime * 2.6 + atan(c.y, c.x) * 9.0) * 0.04);
         col = mix(col, vec3(0.84, 0.94, 0.98), foam * 0.72 + caustic * 0.15);
@@ -467,6 +509,7 @@ export function createAnimeWorld(scene, world = null) {
 
   // Borda de areia / margem clara sob cada lagoa (abaixo da água com folga!)
   const bankMat = new THREE.MeshToonMaterial({ color: 0xbca372, gradientMap: toonGrad, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  const waterMeshes = [];
   for (const w of ANIME_WATER_POOLS) {
     const bankGeo = new THREE.CircleGeometry(1, 32);
     bankGeo.rotateX(-Math.PI / 2);
@@ -484,7 +527,13 @@ export function createAnimeWorld(scene, world = null) {
     wMesh.renderOrder = 1;
     wMesh.frustumCulled = false;
     root.add(wMesh);
+    waterMeshes.push(wMesh);
   }
+  // Esferas de visão das lagoas: o reflexo planar só é renderizado se alguma estiver no frustum.
+  const waterSpheres = ANIME_WATER_POOLS.map((w) => new THREE.Sphere(
+    new THREE.Vector3(w.x, 0.13, w.z),
+    Math.max(w.rx, w.rz) * 1.03
+  ));
 
   // Cachoeira animada na falésia norte-oeste desaguando na lagoa
   const wfUniforms = {
@@ -630,7 +679,93 @@ export function createAnimeWorld(scene, world = null) {
     wfGroup.add(mp);
     mistPuffs.push({ mesh: mp, baseY: mp.position.y, phase: i * 1.1 });
   }
+
+  // Spray de gotículas na base da cachoeira (animado no vertex shader).
+  const SPRAY_COUNT = 56;
+  const sprayRng = seededRng(9042);
+  const sprayPos = new Float32Array(SPRAY_COUNT * 3);
+  const spraySeeds = new Float32Array(SPRAY_COUNT * 2);
+  for (let i = 0; i < SPRAY_COUNT; i++) {
+    sprayPos[i * 3] = (sprayRng() - 0.5) * 7.4;
+    sprayPos[i * 3 + 1] = 0.15 + sprayRng() * 0.5;
+    sprayPos[i * 3 + 2] = 11.6 + (sprayRng() - 0.5) * 2.4;
+    spraySeeds[i * 2] = sprayRng();
+    spraySeeds[i * 2 + 1] = sprayRng();
+  }
+  const sprayGeo = new THREE.BufferGeometry();
+  sprayGeo.setAttribute('position', new THREE.BufferAttribute(sprayPos, 3));
+  sprayGeo.setAttribute('aSeed', new THREE.BufferAttribute(spraySeeds, 2));
+  const sprayUniforms = {
+    uTime: { value: 0 },
+    uPixelRatio: { value: 1 },
+    uSize: { value: 0.3 },
+    uOpacity: { value: 0.5 }
+  };
+  const sprayMat = new THREE.ShaderMaterial({
+    uniforms: sprayUniforms,
+    transparent: true,
+    depthWrite: false,
+    vertexShader: `
+      attribute vec2 aSeed;
+      uniform float uTime;
+      uniform float uPixelRatio;
+      uniform float uSize;
+      varying float vFade;
+      void main() {
+        float life = fract(uTime * (0.5 + aSeed.y * 0.55) + aSeed.x * 3.7);
+        vec3 p = position;
+        p.y += life * (1.1 + aSeed.x * 1.3);
+        p.x += sin(aSeed.x * 21.0 + uTime * 1.3) * 0.55 * life;
+        p.z += cos(aSeed.x * 17.0 + uTime) * 0.45 * life;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        vFade = smoothstep(0.0, 0.18, life) * (1.0 - smoothstep(0.6, 1.0, life));
+        gl_PointSize = clamp(uSize * uPixelRatio * 520.0 / max(1.0, -mv.z) * (0.7 + aSeed.y * 0.8), 1.2, 40.0 * uPixelRatio);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform float uOpacity;
+      varying float vFade;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        float d = length(c);
+        if (d > 0.5) discard;
+        float a = smoothstep(0.5, 0.08, d) * uOpacity * vFade;
+        if (a < 0.004) discard;
+        gl_FragColor = vec4(0.92, 0.98, 1.0, a);
+      }
+    `
+  });
+  const spray = new THREE.Points(sprayGeo, sprayMat);
+  spray.frustumCulled = false;
+  spray.renderOrder = 3;
+  wfGroup.add(spray);
   root.add(wfGroup);
+
+  // Reflexo planar das lagoas (renderizado em update() antes do frame principal).
+  const reflection = rendererRef && cameraRef ? createPlanarReflection({ planeY: GROUND_Y + 0.13, scale: 0.5 }) : null;
+  if (reflection) {
+    waterUniforms.uReflectionMap.value = reflection.texture;
+    waterUniforms.uReflectionMatrix.value = reflection.textureMatrix;
+    for (const m of waterMeshes) reflection.hide(m);
+  }
+  const _bufSize = new THREE.Vector2();
+  const _lastCamMatrix = new THREE.Matrix4();
+
+  function syncReflection() {
+    if (!reflection) return;
+    const prof = opts?.graphics?.current;
+    const on = prof ? (prof.reflections !== false && prof.reflectionScale > 0) : true;
+    reflection.setEnabled(on);
+    if (!on) {
+      waterUniforms.uReflect.value = 0;
+      return;
+    }
+    reflection.setScale(prof?.reflectionScale || 0.5);
+    rendererRef.getDrawingBufferSize(_bufSize);
+    reflection.setViewportSize(_bufSize.x, _bufSize.y);
+    waterUniforms.uReflect.value = 1;
+  }
 
   // --- 4. Montanhas gigantes arredondadas & mesas rochosas (anel de horizonte 360° com colisão!) ---
   const rng = seededRng(5190);
@@ -1098,20 +1233,69 @@ export function createAnimeWorld(scene, world = null) {
   const moteGeo = new THREE.BufferGeometry();
   const moteAttr = new THREE.BufferAttribute(motePos, 3);
   moteGeo.setAttribute('position', moteAttr);
-  const pollenTex = makePollenTexture();
-  const moteMat = new THREE.PointsMaterial({
-    size: 0.42,
-    map: pollenTex,
+  moteGeo.setAttribute('aSeed', new THREE.BufferAttribute(moteSeeds, 2));
+  const moteUniforms = {
+    uTime: { value: 0 },
+    uPixelRatio: { value: 1 },
+    uSize: { value: 0.32 },
+    uColor: { value: new THREE.Color(0xffefb8) },
+    uOpacity: { value: 0.42 }
+  };
+  const moteMat = new THREE.ShaderMaterial({
+    uniforms: moteUniforms,
     transparent: true,
-    opacity: 0.48,
     depthWrite: false,
-    color: 0xfff5c4
+    blending: THREE.AdditiveBlending,
+    vertexShader: `
+      attribute vec2 aSeed;
+      uniform float uTime;
+      uniform float uPixelRatio;
+      uniform float uSize;
+      varying float vTwinkle;
+      varying float vFade;
+      void main() {
+        vec3 p = position;
+        p.x += sin(uTime * (0.4 + aSeed.y * 0.5) + aSeed.x) * 0.35;
+        p.y += sin(uTime * (0.55 + aSeed.y) + aSeed.x * 1.7) * 0.22;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        vTwinkle = 0.62 + 0.38 * sin(uTime * (1.3 + aSeed.y * 2.4) + aSeed.x * 7.0);
+        vFade = 1.0 - smoothstep(52.0, 72.0, -mv.z);
+        float size = uSize * (0.7 + aSeed.y * 1.1);
+        gl_PointSize = clamp(size * uPixelRatio * 620.0 / max(1.0, -mv.z), 1.5, 56.0 * uPixelRatio);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      varying float vTwinkle;
+      varying float vFade;
+      void main() {
+        vec2 c = gl_PointCoord - 0.5;
+        float d = length(c);
+        if (d > 0.5) discard;
+        float core = smoothstep(0.34, 0.02, d);
+        float glow = smoothstep(0.5, 0.16, d);
+        float alpha = (core * 0.75 + glow * 0.4) * uOpacity * vTwinkle * vFade;
+        if (alpha < 0.004) discard;
+        gl_FragColor = vec4(uColor * (0.75 + 0.55 * vTwinkle), alpha);
+      }
+    `
   });
   const motes = new THREE.Points(moteGeo, moteMat);
   motes.frustumCulled = false;
   root.add(motes);
 
+  // O reflexo planar não precisa de detalhes minúsculos/partículas: esconde para poupar preenchimento.
+  if (reflection) {
+    const hiddenInReflection = [grassInst, stemInst, flowerInst, motes, spray];
+    for (const mp of mistPuffs) hiddenInReflection.push(mp.mesh);
+    for (const o of hiddenInReflection) reflection.hide(o);
+  }
+
   // --- Aplica paleta do vale escolhido ---
+  const _moteDayColor = new THREE.Color(0xffefb8);
+  const _moteNightColor = new THREE.Color(0xd9ff8e);
   let currentPalette = makeBiomePalette('vento');
   let nightFactor = 0;
 
@@ -1156,7 +1340,12 @@ export function createAnimeWorld(scene, world = null) {
     windowGlowMat.color.setHex(nightFactor > 0.35 ? 0xf2cb72 : 0xdcebf7);
     mistMat.opacity = 0.34 * (1 - nightFactor * 0.45);
     splashMat.opacity = 0.56 * (1 - nightFactor * 0.35);
-    moteMat.opacity = 0.48 * (1 - nightFactor * 0.55);
+
+    // Partículas: pólen dourado de dia, vagalumes verdes à noite.
+    moteUniforms.uColor.value.copy(_moteDayColor).lerp(_moteNightColor, nightFactor);
+    moteUniforms.uOpacity.value = 0.42 + nightFactor * 0.34;
+    moteUniforms.uSize.value = 0.32 + nightFactor * 0.12;
+    sprayUniforms.uOpacity.value = 0.5 * (1 - nightFactor * 0.4);
   }
 
   function setValley(valleyId) {
@@ -1166,7 +1355,9 @@ export function createAnimeWorld(scene, world = null) {
   }
 
   function setNight(v) {
-    nightFactor = Math.max(0, Math.min(1, Number(v) || 0));
+    const next = Math.max(0, Math.min(1, Number(v) || 0));
+    if (Math.abs(next - nightFactor) < 0.002) return;
+    nightFactor = next;
     applyPalette();
   }
 
@@ -1174,15 +1365,45 @@ export function createAnimeWorld(scene, world = null) {
     grassInst.count = low ? Math.floor(placedGrass * 0.48) : placedGrass;
     stemInst.count = low ? Math.floor(placedFlowers * 0.55) : placedFlowers;
     flowerInst.count = low ? Math.floor(placedFlowers * 0.55) : placedFlowers;
+    syncReflection();
+  }
+
+  function setDebugVisible({ water = true, details = true } = {}) {
+    for (const m of waterMeshes) m.visible = water;
+    wfGroup.visible = water;
+    for (const o of [grassInst, stemInst, flowerInst, motes]) o.visible = details;
   }
 
   let clock = 0;
+  const _reflFrustum = new THREE.Frustum();
+  const _reflViewProj = new THREE.Matrix4();
   function update(dt) {
     const step = Math.min(0.1, Math.max(0, dt));
     clock += step;
     waterUniforms.uTime.value = clock;
     wfUniforms.uTime.value = clock;
     grassUniforms.uTime.value = clock;
+    const dpr = rendererRef ? rendererRef.getPixelRatio() : 1;
+    moteUniforms.uTime.value = clock;
+    moteUniforms.uPixelRatio.value = dpr;
+    sprayUniforms.uTime.value = clock;
+    sprayUniforms.uPixelRatio.value = dpr;
+    if (reflection) {
+      syncReflection();
+      if (reflection.enabled) {
+        cameraRef.updateMatrixWorld();
+        const camMoved = !_lastCamMatrix.equals(cameraRef.matrixWorld);
+        if (step > 0 || camMoved) {
+          let waterVisible = false;
+          _reflViewProj.multiplyMatrices(cameraRef.projectionMatrix, cameraRef.matrixWorldInverse);
+          _reflFrustum.setFromProjectionMatrix(_reflViewProj);
+          for (const s of waterSpheres) {
+            if (_reflFrustum.intersectsSphere(s)) { waterVisible = true; break; }
+          }
+          if (waterVisible && reflection.render(rendererRef, scene, cameraRef)) _lastCamMatrix.copy(cameraRef.matrixWorld);
+        }
+      }
+    }
     for (const mp of mistPuffs) {
       mp.mesh.position.y = mp.baseY + Math.sin(clock * 2.1 + mp.phase) * 0.3;
       const s = 1 + Math.sin(clock * 1.8 + mp.phase) * 0.14;
@@ -1210,6 +1431,7 @@ export function createAnimeWorld(scene, world = null) {
     setValley,
     setNight,
     setPerf,
+    setDebugVisible,
     update,
     dispose() {
       if (world?.groundCircles && ownedCircles.length) {
@@ -1223,9 +1445,15 @@ export function createAnimeWorld(scene, world = null) {
       meadowTex?.dispose();
       roadTex?.dispose();
       rockTex?.dispose();
-      pollenTex?.dispose();
+      groundNormal.dispose();
+      roadNormal.dispose();
+      rockNormal.dispose();
+      capNormal.dispose();
       moteGeo.dispose();
       moteMat.dispose();
+      sprayGeo.dispose();
+      sprayMat.dispose();
+      reflection?.dispose();
       toonGrad.dispose();
       scene.remove(root);
     }

@@ -59,7 +59,7 @@ const DISTRICT_NAMES = {
 };
 
 const host = document.querySelector('#scene');
-const { scene, camera, renderer, composer, bloom, atmosphere, graphics, sun } = createEngine(host);
+const { scene, camera, renderer, composer, bloom, atmosphere, graphics, sun, postfx } = createEngine(host);
 // Ecos atualiza as sombras da luz direcional no próprio laço de renderização.
 sun.shadow.autoUpdate = false;
 atmosphere.apply('day');
@@ -85,7 +85,7 @@ const mapClearPinBtn = document.querySelector('#btn-map-clear-pin');
 const mapFogBtn = document.querySelector('#btn-map-fog');
 const hudWaypointEl = document.querySelector('#hud-waypoint');
 
-const worldApi = createTerrestrialWorld(scene);
+const worldApi = createTerrestrialWorld(scene, { renderer, camera, graphics });
 const world = worldApi.world;
 const effects = createEffects(scene, {
   heightAt: (x, z) => world.ground.waterAt(x, z) ?? world.ground.heightAt(x, z)
@@ -188,7 +188,7 @@ let progress = createProgress();
 let settings = normalizeEcosSettings(settingsStore.read());
 let adaptiveBloomOff = false;
 let adaptiveSlowWindows = 0;
-let adaptiveGraceTimer = 6;
+let adaptiveGraceTimer = 4;
 let adaptiveNoticeShown = false;
 let fpsAccumMs = 0;
 let fpsFrames = 0;
@@ -440,11 +440,13 @@ function applySettings(value) {
   atmosphere.setTimeOfDay(dayHour);
   sunOffset.copy(sun.position);
   worldApi.setNight?.(atmosphere.nightFactor);
+  appliedNight = atmosphere.nightFactor;
   audio.setMusic(settings.music);
   audio.setSfx(settings.sfx);
   player.setSwordCarry(settings.swordCarry);
   audio.setMaster(1);
   graphics.apply(settings.quality);
+  postfx?.colorGrade?.setReduced(settings.reduced);
   bloom.setSize(
     Math.max(1, Math.floor((host.clientWidth || window.innerWidth) / 2)),
     Math.max(1, Math.floor((host.clientHeight || window.innerHeight) / 2))
@@ -466,7 +468,7 @@ function applySettings(value) {
   });
   adaptiveBloomOff = false;
   adaptiveSlowWindows = 0;
-  adaptiveGraceTimer = 6;
+  adaptiveGraceTimer = 4;
   fpsAccumMs = 0;
   fpsFrames = 0;
   sunShadowDirty = true;
@@ -632,14 +634,14 @@ async function beginRun(spawn, checkpoint) {
   atmosphere.setTimeOfDay(dayHour);
   sunOffset.copy(sun.position);
   worldApi.setNight?.(atmosphere.nightFactor);
+  appliedNight = atmosphere.nightFactor;
   atmosphere.update();
   worldApi.updateVisibility(camera, graphics.current?.shadows === true);
   syncSun(true);
-  if (graphics.current?.bloom === true && !adaptiveBloomOff) {
-    composer.render();
-  } else {
-    renderer.render(scene, camera);
+  if (graphics.current?.bloom) {
+    bloom.strength = graphics.current.bloomStrength * (1 + atmosphere.nightFactor * 0.35);
   }
+  composer.render();
 
   ui.updateLoading(100, 'Entrando na Planície…');
   await new Promise((resolve) => setTimeout(resolve, 260));
@@ -1525,7 +1527,11 @@ function step(dt) {
   }
   atmosphere.setTimeOfDay(dayHour);
   sunOffset.copy(sun.position);
-  worldApi.setNight?.(atmosphere.nightFactor);
+  const nightNow = atmosphere.nightFactor;
+  if (Math.abs(nightNow - appliedNight) > 0.002) {
+    appliedNight = nightNow;
+    worldApi.setNight?.(nightNow);
+  }
   if (mode === 'playing') {
     guildHall.update(dt, pc.pos);
     if (dialogOpen) {
@@ -1568,6 +1574,9 @@ const _sunUp = new Vector3();
 const _sunDir = new Vector3();
 const _worldUp = new Vector3(0, 1, 0);
 const _lastSunOffset = new Vector3();
+const _lastShadowTarget = new Vector3(1e9, 1e9, 1e9);
+let _lastShadowRenderMs = -1e9;
+let appliedNight = -1;
 
 function syncSun(forceShadow = false) {
   const shadowsOn = graphics.current?.shadows === true;
@@ -1589,7 +1598,11 @@ function syncSun(forceShadow = false) {
   if (shadowsOn) {
     const shadowSize = Math.max(256, sun.shadow.mapSize.x || 1024);
     const frustumW = sun.shadow.camera.right - sun.shadow.camera.left;
-    const texel = frustumW / shadowSize;
+    // Passo de ~0,2 unidades do mundo (múltiplo inteiro de texels): o mapa
+    // continua alinhado à grade (sem tremer) e só é redesenhado quando o
+    // jogador anda o suficiente.
+    const texelSize = frustumW / shadowSize;
+    const snap = texelSize * Math.max(1, Math.round(0.2 / texelSize));
     _sunDir.copy(sunOffset).normalize();
     _sunRight.crossVectors(_worldUp, _sunDir);
     if (_sunRight.lengthSq() < 1e-6) _sunRight.set(1, 0, 0);
@@ -1597,17 +1610,26 @@ function syncSun(forceShadow = false) {
     _sunUp.crossVectors(_sunDir, _sunRight).normalize();
 
     _sunTargetNext.set(tx, ty, tz);
-    const u = Math.round(_sunTargetNext.dot(_sunRight) / texel) * texel;
-    const v = Math.round(_sunTargetNext.dot(_sunUp) / texel) * texel;
-    const d = _sunTargetNext.dot(_sunDir);
+    const u = Math.round(_sunTargetNext.dot(_sunRight) / snap) * snap;
+    const v = Math.round(_sunTargetNext.dot(_sunUp) / snap) * snap;
+    const d = Math.round(_sunTargetNext.dot(_sunDir));
     sun.target.position.set(0, 0, 0)
       .addScaledVector(_sunRight, u)
       .addScaledVector(_sunUp, v)
       .addScaledVector(_sunDir, d);
-    // Atualiza a sombra em todo quadro ativo (nunca congela nem salta!).
-    sun.shadow.needsUpdate = true;
-    _lastSunOffset.copy(sunOffset);
-    sunShadowDirty = false;
+    // Só redesenha o shadow map quando o alvo muda de célula, o sol gira o
+    // bastante, ou a cada batida lenta (sombras de inimigos/NPCs móveis).
+    const now = performance.now();
+    const targetMoved = _lastShadowTarget.distanceToSquared(sun.target.position) > 1e-6;
+    const sunMoved = _lastSunOffset.distanceToSquared(sunOffset) > 0.02;
+    const heartbeat = now - _lastShadowRenderMs > 220;
+    if (sunShadowDirty || forceShadow || targetMoved || sunMoved || heartbeat) {
+      sun.shadow.needsUpdate = true;
+      _lastShadowTarget.copy(sun.target.position);
+      _lastSunOffset.copy(sunOffset);
+      _lastShadowRenderMs = now;
+      sunShadowDirty = false;
+    }
   } else {
     sun.target.position.set(tx, ty, tz);
     if (forceShadow) sunShadowDirty = false;
@@ -1641,30 +1663,44 @@ function frame(now) {
   worldApi.updateVisibility(camera, shadowsActive);
   enemies.updateVisibility(camera);
   syncSun();
-  const useBloom = !adaptiveBloomOff && graphics.current?.bloom === true;
-  if (useBloom) {
-    composer.render();
+  if (graphics.current?.bloom) {
+    bloom.strength = graphics.current.bloomStrength * (1 + atmosphere.nightFactor * 0.35);
+  }
+  // O composer agora sempre roda (OutputPass + color grading fazem parte do visual base).
+  if (fxDebug.composer) {
+    composer.render(dt);
   } else {
+    renderer.setRenderTarget(null);
     renderer.render(scene, camera);
   }
+  const useBloom = !adaptiveBloomOff && graphics.current?.bloom === true;
+  const reflectionsOn = graphics.current?.reflections !== false && (graphics.current?.reflectionScale || 0) > 0;
+  const perfPasses = fxDebug.composer && (useBloom || reflectionsOn);
   if (mode === 'playing' && !frozen && rawMs < 250) {
     if (adaptiveGraceTimer > 0) {
       adaptiveGraceTimer -= dt;
-    } else if (useBloom) {
+    } else if (perfPasses) {
       fpsAccumMs += rawMs;
       fpsFrames += 1;
-      if (fpsAccumMs >= 3000) {
+      if (fpsAccumMs >= 2000) {
         const avgMs = fpsAccumMs / Math.max(1, fpsFrames);
         fpsAccumMs = 0;
         fpsFrames = 0;
-        if (avgMs > 50) {
+        if (avgMs > 40) {
           adaptiveSlowWindows += 1;
           if (adaptiveSlowWindows >= 2) {
-            adaptiveBloomOff = true;
-            bloom.enabled = false;
-            if (!adaptiveNoticeShown) {
-              adaptiveNoticeShown = true;
-              ui.toast('Brilho reduzido automaticamente para melhorar a fluidez.', 2600);
+            adaptiveSlowWindows = 0;
+            // Em quedas sustentadas de FPS, desliga os efeitos mais caros em ordem.
+            if (reflectionsOn) {
+              graphics.current.reflections = false;
+              ui.toast('Reflexos da água reduzidos automaticamente para melhorar a fluidez.', 2600);
+            } else if (!adaptiveBloomOff) {
+              adaptiveBloomOff = true;
+              bloom.enabled = false;
+              if (!adaptiveNoticeShown) {
+                adaptiveNoticeShown = true;
+                ui.toast('Brilho reduzido automaticamente para melhorar a fluidez.', 2600);
+              }
             }
           }
         } else {
@@ -1761,6 +1797,100 @@ setInterval(() => {
     `one-shot=${d.os || '-'} t=${d.osT.toFixed(2)}s`
   ].join('\n');
 }, 120);
+
+// Diagnóstico de efeitos (F8): liga/desliga cada efeito para isolar artefatos visuais.
+const fxDebug = {
+  composer: true, bloom: true, colorGrade: true, sky: true, shadows: true,
+  reflections: true, water: true, details: true, weather: true, worldRoot: true
+};
+const FX_DEBUG_ITEMS = [
+  { id: 'composer', key: 'Digit3', keyLabel: '3', label: 'Pós-processamento (composer)' },
+  { id: 'bloom', key: 'Digit4', keyLabel: '4', label: 'Bloom / brilho' },
+  { id: 'colorGrade', key: 'Digit5', keyLabel: '5', label: 'Color grade (cor/grão/vinheta)' },
+  { id: 'sky', key: 'Digit6', keyLabel: '6', label: 'Céu (nuvens/estrelas)' },
+  { id: 'shadows', key: 'Digit7', keyLabel: '7', label: 'Sombras' },
+  { id: 'reflections', key: 'Digit8', keyLabel: '8', label: 'Reflexos da água' },
+  { id: 'water', key: 'Digit9', keyLabel: '9', label: 'Água e cachoeira' },
+  { id: 'details', key: 'Digit0', keyLabel: '0', label: 'Grama, flores e partículas' },
+  { id: 'weather', key: 'Minus', keyLabel: '-', label: 'Clima (chuva/pólen/vaga-lumes)' },
+  { id: 'worldRoot', key: 'Backquote', keyLabel: '`', label: 'Cenário 3D inteiro (raiz)' }
+];
+const fxPanel = document.createElement('div');
+Object.assign(fxPanel.style, {
+  position: 'fixed', right: '8px', top: '8px', zIndex: 9999,
+  background: 'rgba(0,0,0,.78)', color: '#dff6ff',
+  font: '11px/1.5 monospace', padding: '8px 10px', borderRadius: '6px',
+  display: 'none', userSelect: 'none'
+});
+const fxTitle = document.createElement('div');
+fxTitle.textContent = 'Diagnóstico de efeitos · F8 fecha';
+fxTitle.style.cssText = 'margin-bottom:6px;color:#9ff6ff;font-weight:bold';
+fxPanel.appendChild(fxTitle);
+const fxButtons = new Map();
+for (const item of FX_DEBUG_ITEMS) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.style.cssText = 'display:block;width:100%;text-align:left;margin:2px 0;padding:2px 6px;font:inherit;color:inherit;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.16);border-radius:4px;cursor:pointer';
+  btn.addEventListener('click', () => toggleFxDebug(item));
+  fxPanel.appendChild(btn);
+  fxButtons.set(item.id, btn);
+}
+document.body.appendChild(fxPanel);
+
+function refreshFxPanel() {
+  for (const item of FX_DEBUG_ITEMS) {
+    const btn = fxButtons.get(item.id);
+    if (!btn) continue;
+    const on = fxDebug[item.id];
+    btn.textContent = `[${item.keyLabel}] ${item.label}: ${on ? 'LIGADO' : 'DESLIGADO'}`;
+    btn.style.color = on ? '#dff6ff' : '#ff9a8a';
+  }
+}
+
+function applyFxDebug() {
+  if (fxDebug.bloom) {
+    adaptiveBloomOff = false;
+    bloom.enabled = graphics.current?.bloom === true;
+  } else {
+    adaptiveBloomOff = true;
+    bloom.enabled = false;
+  }
+  if (postfx?.colorGrade) postfx.colorGrade.enabled = fxDebug.colorGrade;
+  if (atmosphere.sky) atmosphere.sky.visible = fxDebug.sky;
+  if (graphics.current) {
+    graphics.current.shadows = fxDebug.shadows;
+    graphics.current.reflections = fxDebug.reflections;
+  }
+  sun.castShadow = fxDebug.shadows;
+  if (fxDebug.shadows) sun.shadow.needsUpdate = true;
+  sunShadowDirty = true;
+  worldApi.setDebugVisible?.({ water: fxDebug.water, details: fxDebug.details });
+  weather.setVisible?.(fxDebug.weather);
+  if (worldApi.root) worldApi.root.visible = fxDebug.worldRoot;
+  forceRender = true;
+  refreshFxPanel();
+}
+
+function toggleFxDebug(item) {
+  fxDebug[item.id] = !fxDebug[item.id];
+  applyFxDebug();
+  ui.toast(`${item.label}: ${fxDebug[item.id] ? 'LIGADO' : 'DESLIGADO'}`, 1400);
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'F8') {
+    e.preventDefault();
+    fxPanel.style.display = fxPanel.style.display === 'none' ? 'block' : 'none';
+    refreshFxPanel();
+    return;
+  }
+  if (fxPanel.style.display === 'none') return;
+  if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+  const item = FX_DEBUG_ITEMS.find((it) => it.key === e.code);
+  if (!item) return;
+  e.preventDefault();
+  toggleFxDebug(item);
+});
 
 function resize() {
   const w = host.clientWidth || window.innerWidth;

@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#0b1016">
+  <title>Dragon Universe — Mapa das Esferas do Dragão (Budokai 3)</title>
+  <meta name="description" content="Mapa do Dragon Universe de Dragon Ball Z: Budokai 3 com as localizações das Esferas do Dragão por personagem e fase (T1, T2, T3 e Namek) nas linhas V1–V4 × H1–H4.">
+</head>
+<body>
+<main id="budokai">
+  <header class="hero">
+    <p class="eyebrow">Dragon Ball Z · Budokai 3</p>
+    <h1>Dragon Universe <span>— Mapa das Esferas do Dragão</span></h1>
+    <p class="lede">O mapa do Dragon Universe é cruzado por linhas verticais (V1–V4) e horizontais (H1–H4). Escolha um personagem e veja em quais cruzamentos estão as Esferas do Dragão em cada fase: <strong>T1</strong>, <strong>T2</strong> e <strong>T3</strong> (1ª, 2ª e 3ª fase da Terra) e <strong>Namek</strong> (Planeta Namek).</p>
+  </header>
+
+  <section class="controls" aria-label="Filtros do mapa">
+    <div class="control-block">
+      <h2>Personagem</h2>
+      <div id="char-list" class="chips" role="group" aria-label="Escolher personagem"></div>
+    </div>
+    <div class="control-block">
+      <h2>Fases</h2>
+      <div id="phase-list" class="chips" role="group" aria-label="Mostrar fases"></div>
+    </div>
+  </section>
+
+  <section class="board">
+    <div class="map-card">
+      <svg id="map" viewBox="0 0 720 720" role="group" aria-label="Mapa com linhas verticais V1 a V4 e horizontais H1 a H4"></svg>
+      <p class="map-hint">Passe o mouse, toque ou use <kbd>Tab</kbd> nos cruzamentos para ver as esferas.</p>
+    </div>
+    <aside class="details" aria-live="polite" aria-labelledby="details-title">
+      <h2 id="details-title">Resumo</h2>
+      <div id="details-body"></div>
+    </aside>
+  </section>
+</main>
+<script type="module" src="/src/budokai.js"></script>
+</body>
+</html>

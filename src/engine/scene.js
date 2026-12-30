@@ -5,6 +5,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { createAtmosphere } from './atmosphere.js';
 import { createGraphicsController } from './graphics-quality.js';
+import { ColorGradePass } from './postfx.js';
 
 
 
@@ -28,12 +29,6 @@ const isSoftwareGl=(()=>{
     return /SwiftShader|llvmpipe|softpipe/i.test(gpu);
   }catch{return false;}
 })();
-const composer=new EffectComposer(renderer);
-composer.addPass(new RenderPass(scene,camera));
-// Bloom em metade da resolução: visual praticamente idêntico com ~4x menos custo de GPU.
-const bloom=new UnrealBloomPass(new THREE.Vector2(Math.max(1,Math.floor((host.clientWidth||640)/2)),Math.max(1,Math.floor((host.clientHeight||360)/2))),.14,.26,1.32);
-composer.addPass(bloom);
-composer.addPass(new OutputPass());
 const hemisphere=new THREE.HemisphereLight(0xd5e9ff,0x576246,2.4);scene.add(hemisphere);
 const light=new THREE.DirectionalLight(0xffedd4,2.7);light.position.set(15,25,12);light.castShadow=true;light.shadow.mapSize.set(1024,1024);Object.assign(light.shadow.camera,{left:-24,right:24,top:24,bottom:-24,near:2,far:105});scene.add(light);
 
@@ -41,7 +36,24 @@ light.shadow.bias = -0.00035;
 light.shadow.normalBias = 0.04;
 light.shadow.radius = 2.4;
 const atmosphere=createAtmosphere(scene,camera,renderer,hemisphere,light);
-const graphics=createGraphicsController(renderer,composer,light,bloom);
+
+// Composer com RT HDR.
+const initW=Math.max(1,host.clientWidth||640);
+const initH=Math.max(1,host.clientHeight||360);
+const composerTarget=new THREE.WebGLRenderTarget(initW,initH,{
+  type:THREE.HalfFloatType
+});
+const composer=new EffectComposer(renderer,composerTarget);
+composer.addPass(new RenderPass(scene,camera));
+// Bloom em metade da resolução: visual praticamente idêntico com ~4x menos custo de GPU.
+const bloom=new UnrealBloomPass(new THREE.Vector2(Math.max(1,Math.floor((host.clientWidth||640)/2)),Math.max(1,Math.floor((host.clientHeight||360)/2))),.14,.26,1.32);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+// Color grading por último (já sobre a imagem tonemapeada em sRGB).
+const colorGrade=new ColorGradePass({atmosphere});
+composer.addPass(colorGrade);
+
+const graphics=createGraphicsController(renderer,composer,light,bloom,undefined,{colorGrade});
 graphics.apply('balanced');
-return {scene,camera,renderer,composer,bloom,atmosphere,graphics,sun:light,isSoftwareGl};
+return {scene,camera,renderer,composer,bloom,atmosphere,graphics,sun:light,isSoftwareGl,postfx:{colorGrade}};
 }

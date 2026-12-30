@@ -45,6 +45,7 @@ export default defineConfig(() => {
           main: path.resolve(__dirname, 'index.html'),
           ecos: path.resolve(__dirname, 'ecos.html'),
           arena: path.resolve(__dirname, 'arena.html'),
+          budokai: path.resolve(__dirname, 'budokai.html'),
         },
       },
     },
