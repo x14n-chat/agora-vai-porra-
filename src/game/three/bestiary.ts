@@ -38,7 +38,7 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
       color,
       metalness: m,
       roughness: r,
-      flatShading: true,
+      flatShading: false,
     });
   const iron = material("#252533", 0.73, 0.36);
   const shell = material(b.colorPrimary, 0.48, 0.45);
@@ -92,7 +92,7 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
     h: number,
     d: number,
   ) {
-    add(p, new T.SphereGeometry(1, 12, 8).scale(w, h, d), m, x, y, z);
+    add(p, new T.SphereGeometry(1, 20, 14).scale(w, h, d), m, x, y, z);
   }
   function pole(
     p: Joint,
@@ -756,6 +756,467 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
         );
       }
     }
+  // Tapered ridges follow the centre line of each horn, rib and claw.
+  function sweep(
+    p: Joint,
+    m: T.Material,
+    path: Point[],
+    radius: number,
+    tip = 0.003,
+    fluted = false,
+  ) {
+    const curve = new T.CatmullRomCurve3(path.map((q) => new T.Vector3(...q)));
+    const n = fluted ? 32 : 10;
+    const geo = new T.TubeGeometry(curve, n, 1, fluted ? 10 : 6, false);
+    const pos = geo.attributes.position;
+    const stride = fluted ? 11 : 7;
+    for (let i = 0; i <= n; i++) {
+      const u = i / n,
+        c = curve.getPointAt(u);
+      const r =
+        (tip + (radius - tip) * (1 - u)) *
+        (fluted ? 1 + 0.085 * Math.sin(i * PI * 0.75) : 1);
+      for (let k = 0; k < stride; k++) {
+        const j = i * stride + k;
+        const v = new T.Vector3()
+          .fromBufferAttribute(pos, j)
+          .sub(c)
+          .multiplyScalar(r)
+          .add(c);
+        pos.setXYZ(j, v.x, v.y, v.z);
+      }
+    }
+    geo.computeVertexNormals();
+    add(p, geo, m);
+  }
+  const knight = form === "cavaleiro";
+  const velvet = material(
+    zone === 0 ? "#821d1c" : b.colorSecondary,
+    0.03,
+    0.89,
+  );
+  velvet.side = T.DoubleSide;
+  const black = material("#14131b", 0.38, 0.46);
+  mats.push(velvet, black);
+  // Worn metal, using a repeatable grain independent of the combat RNG.
+  const grain = new Uint8Array(128 * 128 * 4);
+  let seed = 173;
+  for (let i = 0; i < grain.length; i += 4) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const x = (i / 4) % 128,
+      y = Math.floor(i / 512);
+    const patina =
+      168 +
+      (seed >>> 26) +
+      12 * Math.sin(y * 2 + x * 0.21) +
+      9 * Math.sin(x * 0.31 + y * 0.17);
+    grain.set([patina, patina, patina, 255], i);
+  }
+  const wear = new T.DataTexture(grain, 128, 128);
+  wear.wrapS = wear.wrapT = T.RepeatWrapping;
+  wear.magFilter = T.LinearFilter;
+  wear.minFilter = T.LinearMipmapLinearFilter;
+  wear.generateMipmaps = true;
+  wear.needsUpdate = true;
+  for (const m of [iron, shell, trim, black]) {
+    m.map = wear;
+    m.bumpMap = wear;
+    m.bumpScale = 0.032;
+  }
+  const tails: T.Group[] = [];
+  if (!low && !snake) {
+    // Overlapping pleats with independently animated roots and embroidered edges.
+    for (let j = -4; j <= 4; j++) {
+      const panel = group(body, j * 0.15, 0.49, -0.41);
+      tails.push(panel);
+      const geo = new T.PlaneGeometry(1, 1, 8, 18);
+      const a = geo.attributes.position;
+      const length = (floating ? 2.49 : 2.36) - 0.038 * Math.abs(j);
+      for (let i = 0; i < a.count; i++) {
+        const u = a.getX(i),
+          v = 0.5 - a.getY(i);
+        a.setXYZ(
+          i,
+          u * (0.21 + 0.29 * v) + j * 0.18 * v,
+          -length * v +
+            Math.pow(v, 8) *
+              (0.1 * Math.sin(17 * u + j) + 0.08 * Math.sin(4 * j)),
+          -0.55 * v -
+            0.09 * Math.cos(5 * u) -
+            0.12 * Math.sin(4 * v + j * 0.8) * v,
+        );
+      }
+      geo.computeVertexNormals();
+      add(panel, geo, j % 3 ? velvet : cloth);
+      if (j % 2 === 0)
+        sweep(
+          panel,
+          trim,
+          [
+            [0, 0, -0.1],
+            [j * 0.085, -length * 0.5, -0.41],
+            [j * 0.17, -length + 0.16, -0.7],
+          ],
+          0.018,
+          0.008,
+        );
+    }
+    for (const s of sides) {
+      const arm = arms[s < 0 ? 0 : 1];
+      for (let i = 0; i < 4; i++) {
+        const y = -0.26 - i * 0.16;
+        pole(
+          arm,
+          i % 2 ? iron : shell,
+          [s * 0.19, y - 0.18, 0.33],
+          [s * 0.18, y, 0.25],
+          0.22,
+          0.3,
+          16,
+        );
+        pole(
+          arm,
+          trim,
+          [s * 0.18, y - 0.03, 0.27],
+          [s * 0.18, y, 0.25],
+          0.3,
+          0.31,
+          16,
+        );
+        oval(
+          arm,
+          trim,
+          s * (0.08 + i * 0.089),
+          -0.98,
+          0.57,
+          0.048,
+          0.126,
+          0.06,
+        );
+      }
+      for (let i = 0; i < 3; i++) {
+        const y = 0.36 - i * 0.145;
+        sweep(
+          arm,
+          i === 1 ? trim : iron,
+          [
+            [0, y, -0.32],
+            [s * 0.36, y + 0.03, 0.07],
+            [s * 0.55, y - 0.15, 0.29],
+            [s * 0.69, y - 0.38, 0.35],
+          ],
+          0.13,
+          0.009,
+        );
+        for (let k = 0; k < 4; k++)
+          oval(
+            arm,
+            trim,
+            s * (0.04 + k * 0.093),
+            y - 0.23,
+            0.46 - k * 0.023,
+            0.027,
+            0.027,
+            0.027,
+          );
+      }
+      for (let i = 0; i < 5; i++) {
+        const y = -0.08 - i * 0.095;
+        sweep(
+          body,
+          i === 4 ? trim : iron,
+          [
+            [s * 0.43, y + 0.15, 0.24],
+            [s * 0.32, y + 0.02, 0.42],
+            [0, y - 0.06, 0.47],
+          ],
+          0.067,
+          0.044,
+        );
+      }
+      if (!floating) {
+        const leg = limbs[s < 0 ? 0 : 1];
+        sweep(
+          leg,
+          trim,
+          [
+            [s * 0.13, -0.43, 0.24],
+            [s * 0.13, -0.7, 0.36],
+            [s * 0.16, -1.41, 0.24],
+          ],
+          0.087,
+          0.02,
+        );
+        for (let i = 0; i < 3; i++) {
+          const y = -1.38 + i * 0.13;
+          pole(
+            leg,
+            iron,
+            [s * 0.16, y - 0.09, 0.06],
+            [s * 0.16, y, 0.06],
+            0.23,
+            0.27,
+            14,
+          );
+          pole(
+            leg,
+            trim,
+            [s * 0.16, y, 0.06],
+            [s * 0.16, y + 0.022, 0.06],
+            0.27,
+            0.26,
+            14,
+          );
+        }
+      }
+      if (knight || king) {
+        sweep(
+          helm,
+          black,
+          [
+            [s * 0.29, 0.08, 0],
+            [s * 0.58, 0.32, -0.08],
+            [s * 0.66, 0.69, -0.18],
+            [s * 0.47, 1.04, -0.16],
+          ],
+          0.167,
+          0.003,
+          true,
+        );
+        sweep(
+          helm,
+          trim,
+          [
+            [s * 0.32, 0.08, 0.14],
+            [s * 0.58, 0.32, 0.039],
+            [s * 0.66, 0.69, -0.13],
+            [s * 0.47, 1.04, -0.16],
+          ],
+          0.031,
+        );
+        for (let k = 0; k < 4; k++)
+          sweep(
+            helm,
+            iron,
+            [
+              [s * 0.32, 0.13 - k * 0.084, 0.19],
+              [s * 0.38, -0.04 - k * 0.09, 0.26],
+              [s * 0.28, -0.56 - k * 0.044, 0.08],
+            ],
+            0.079,
+          );
+        for (let k = 0; k < 5; k++)
+          sweep(
+            arm,
+            k === 0 ? trim : iron,
+            [
+              [s * 0.08, 0.19, -0.09 * k],
+              [s * 0.56, 0.35, -0.11 * k],
+              [s * (0.85 + 0.05 * k), 0.82 - 0.09 * k, -0.26 * k],
+            ],
+            0.137,
+            0.005,
+            true,
+          );
+      }
+      if (reaper || mage) {
+        for (let k = 0; k < 5; k++)
+          sweep(
+            arm,
+            bone,
+            [
+              [s * (0.08 + k * 0.069), -1, 0.48],
+              [s * (0.08 + k * 0.093), -1.26, 0.53],
+              [s * (0.08 + k * 0.09), -1.39, 0.69],
+            ],
+            0.043,
+          );
+      }
+    }
+    if (knight || king) {
+      crest.visible = false;
+      const guard = arms[1].children.find((c) => c.position.z === 0.66);
+      if (guard)
+        for (let i = 0; i < 16; i++) {
+          const a = (i * PI) / 8,
+            x = Math.cos(a),
+            y = Math.sin(a);
+          oval(guard, trim, 0.36 * x, 0.36 * y, 0.31, 0.025, 0.025, 0.027);
+          if (i % 2 === 0)
+            sweep(
+              guard,
+              trim,
+              [
+                [0.18 * x, 0.18 * y, 0.32],
+                [0.31 * x, 0.31 * y, 0.37],
+                [0.42 * x, 0.56 * y, 0.29],
+              ],
+              0.028,
+            );
+        }
+      for (let j = -2; j <= 2; j++)
+        sweep(
+          helm,
+          velvet,
+          [
+            [0, 0.3, -0.04],
+            [0.035 * j, 0.68, -0.23],
+            [j * 0.11, 0.46, -0.76],
+            [j * 0.16, -0.39, -1.05],
+          ],
+          0.084,
+        );
+    }
+  } else {
+    // Curved mandibles, scaled brows and swept dorsal spines.
+    for (const s of sides) {
+      for (let i = 0; i < 5; i++) {
+        const z = 0.25 - i * 0.17;
+        sweep(
+          helm,
+          i % 2 ? shell : iron,
+          [
+            [s * 0.15, 0.24, z],
+            [s * 0.4, 0.26, z - 0.18],
+            [s * (0.55 + 0.055 * i), 0.4 + 0.06 * i, z - 0.53],
+          ],
+          0.153,
+        );
+      }
+      if (spider) {
+        sweep(
+          helm,
+          bone,
+          [
+            [s * 0.28, 0, 0.19],
+            [s * 0.56, -0.14, 0.46],
+            [s * 0.48, -0.51, 0.72],
+            [s * 0.16, -0.61, 0.81],
+          ],
+          0.132,
+          0.003,
+          true,
+        );
+      } else {
+        sweep(
+          helm,
+          dragon ? bone : iron,
+          [
+            [s * 0.23, 0.15, -0.02],
+            [s * 0.48, 0.59, -0.22],
+            [s * 0.53, 0.73, -0.69],
+            [s * 0.41, 0.86, -1.13],
+          ],
+          0.173,
+          0.003,
+          true,
+        );
+        for (let j = 0; j < 6; j++)
+          pole(
+            helm,
+            bone,
+            [s * 0.26, -0.16, 0.29 + j * 0.062],
+            [s * 0.23, -0.29, 0.32 + j * 0.062],
+            0.035,
+          );
+      }
+      if (snake)
+        for (let j = 0; j < 8; j++)
+          sweep(
+            body,
+            j % 3 ? trim : fire,
+            [
+              [0, -0.42, 0.03],
+              [s * 0.51, 0.11 + j * 0.085, 0],
+              [s * (1.15 - j * 0.068), 0.24 + j * 0.14, -0.27],
+            ],
+            0.032,
+          );
+    }
+    if (spider)
+      limbs.forEach((leg, i) => {
+        const s = i < 4 ? -1 : 1,
+          z = 0.61 - (i % 4) * 0.4;
+        sweep(
+          leg,
+          shell,
+          [
+            [0, 0, 0],
+            [s * 0.69, 0.62, z * 0.6],
+            [s * 1.18, 0.81, z],
+            [s * 1.45, 1.25, z],
+          ],
+          0.16,
+        );
+        sweep(
+          leg,
+          iron,
+          [
+            [s * 1.18, 0.81, z],
+            [s * 1.55, 0.2, z * 1.2],
+            [s * 1.6, -1.28, z * 1.46],
+          ],
+          0.136,
+        );
+      });
+    if (!snake)
+      for (let j = 0; j < 8; j++)
+        for (const s of sides) {
+          const z = 0.56 - j * 0.21;
+          sweep(
+            body,
+            j % 3 ? iron : trim,
+            [
+              [0, 0.81, z],
+              [s * 0.56, 0.68, z - 0.12],
+              [s * 0.84, 0.18, z - 0.32],
+              [s * 0.73, -0.32, z - 0.47],
+            ],
+            0.105,
+          );
+        }
+  }
+  if (angel || dragon || king)
+    wings.forEach((wing, i) => {
+      const s = i ? 1 : -1;
+      for (let j = 0; j < 17; j++) {
+        const a = 1.03 - j * 0.093,
+          r = (dragon ? 2.72 : 2.42) - j * 0.042;
+        const x = s * Math.cos(a) * r,
+          y = r * Math.sin(a);
+        sweep(
+          wing,
+          j % 4 === 0 ? trim : angel ? bone : shell,
+          [
+            [0, 0, 0.06],
+            [x * 0.56, y * 0.65, 0.1],
+            [x, y, -0.09],
+            [x * 1.11, y - 0.42, -0.28],
+          ],
+          0.127,
+        );
+      }
+    });
+  if (knight || king) {
+    helm.scale.setScalar(0.82);
+    arms[0].position.z = 0.14;
+    arms[1].position.z = 0.28;
+    limbs[0].position.z = -0.21;
+    limbs[1].position.z = 0.24;
+    for (const leg of limbs) leg.scale.y = 1.14;
+  }
+  if (giant) {
+    body.scale.x = 1.19;
+    helm.scale.setScalar(0.69);
+  }
+  if (dragon) {
+    helm.scale.set(1.06, 1.15, 1.48);
+    helm.position.z = 1.16;
+    wings.forEach((w) => w.scale.set(1.31, 1.27, 1));
+  }
+  if (spider) helm.scale.set(1.25, 0.91, 1.2);
+  if (beast) helm.scale.setScalar(1.22);
+  if (mage || reaper) body.scale.x = 0.86;
   for (const [joint, batches] of parts)
     for (const [mat, geos] of batches) {
       const merged = mergeGeometries(geos);
@@ -832,15 +1293,23 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
       body.position.set(
         snake ? 0.16 * Math.sin(t * 2) : 0,
         height +
+          (knight || king ? 0.21 : 0) +
           (floating ? 0.23 + 0.13 * Math.sin(t * 2) : 0.038 * Math.abs(step)) -
           0.87 * dead,
         0.23 * strike,
       );
       body.rotation.set(
-        0.27 * strike - 0.18 * charge - 0.19 * recoil - dead * 1.08,
-        action === "spin" ? 2 * PI * progress : 0.1 * step + 0.32 * strike,
+        (beast ? 0.12 : knight ? 0.055 : 0) +
+          0.27 * strike -
+          0.18 * charge -
+          0.19 * recoil -
+          dead * 1.08,
+        action === "spin"
+          ? 2 * PI * progress
+          : (knight ? -0.26 : 0) + 0.1 * step + 0.32 * strike,
         dead * 0.45,
       );
+      helm.rotation.y = (knight ? 0.26 : 0) + 0.047 * Math.sin(t * 1.4);
       helm.rotation.x =
         0.045 * Math.sin(t * 2.2) - 0.21 * charge + 0.32 * strike;
       mantle.position.y = 0.45 + 0.04 * Math.sin(t * 2) + 0.16 * phase;
@@ -869,6 +1338,14 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
           (w.rotation.y =
             (i ? 1 : -1) * (0.48 + 0.29 * Math.sin(t * 3) + 0.21 * charge)),
       );
+      tails.forEach((panel, i) => {
+        panel.rotation.x =
+          0.08 +
+          0.065 * Math.sin(t * 2.7 + i * 0.36) +
+          0.23 * Math.abs(step) +
+          0.28 * charge;
+        panel.rotation.z = 0.04 * Math.sin(t * 1.91 + i * 0.19);
+      });
       fire.emissiveIntensity =
         1.4 + phase * 0.65 + charge * 2.8 + 0.25 * Math.sin(4 * t);
       iron.emissive
@@ -881,6 +1358,7 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
       root.traverse((o) => {
         if (o instanceof T.Mesh) o.geometry.dispose();
       });
+      wear.dispose();
       mats.forEach((m) => m.dispose());
       auraRing.material.dispose();
       mixer.uncacheRoot(model);
