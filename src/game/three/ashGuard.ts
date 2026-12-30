@@ -346,6 +346,7 @@ export function ashGuard(b: BossDef): RiggedEntity {
       );
   }
   const sword = joint(arms[0].hand, 0, -0.065, 0);
+  sword.name = "guard-sword";
   band(sword, shade, 0.28, 0.049, 0.049, 0.78);
   for (let j = 0; j < 11; j++)
     band(sword, edge, 0.23 - j * 0.067, 0.052, 0.052, 0.012);
@@ -429,6 +430,9 @@ export function ashGuard(b: BossDef): RiggedEntity {
   legs.forEach(({ foot, s }) => (foot.name = s < 0 ? "leftBoot" : "rightBoot"));
   const axis = new T.Vector3(0, 1, 0),
     dir = new T.Vector3(),
+    chest = new T.Quaternion(),
+    localBlade = new T.Vector3(),
+    correction = new T.Quaternion(),
     relative = new T.Quaternion(),
     aim = new T.Quaternion(),
     poseQ = new T.Quaternion().setFromUnitVectors(
@@ -619,14 +623,21 @@ export function ashGuard(b: BossDef): RiggedEntity {
         foot.rotateX(0.23 * lift + 0.45 * airborne);
       }
       initialized = true;
+      // Carry the hilt forward before reversing the cut. Avoid folding the
+      // forearm behind the pauldron during the cross-body backswing.
+      const backhand = cut && reverse < 0 ? 1 - smooth(t, 0.59, 0.98) : 0;
       for (const { arm, elbow, hand, s } of arms) {
         const weapon = s < 0;
         arm.rotation.x = damp(
           arm.rotation.x,
           -0.15 +
-            s * step * 0.51 -
+            s * step * 0.51 * (1 - backhand) -
             (weapon
-              ? (over ? 2.56 : 1.04) * prep + 1.28 * swing + 1.4 * wind + dash
+              ? (over ? 2.56 : 1.04) * prep +
+                backhand * (0.93 - 0.82 * prep) +
+                1.28 * swing +
+                1.4 * wind +
+                dash
               : 0.35 - 0.65 * swing + 0.65 * wind),
           21,
           dt,
@@ -636,7 +647,9 @@ export function ashGuard(b: BossDef): RiggedEntity {
           s *
             (0.22 +
               (weapon
-                ? 0.9 * prep + 0.52 * swing + (p === "spin" ? 1 : 0)
+                ? (0.9 - 0.65 * backhand) * prep +
+                  0.52 * swing +
+                  (p === "spin" ? 1 : 0)
                 : 0.28 * swing)),
           17,
           dt,
@@ -645,23 +658,25 @@ export function ashGuard(b: BossDef): RiggedEntity {
           elbow.rotation.x,
           -0.51 -
             0.21 * wind -
-            (weapon ? 0.6 * prep - 0.4 * swing : 0.22 * sin(time * 1.8)),
+            (weapon
+              ? (0.6 - 0.73 * backhand) * prep - 0.4 * swing
+              : 0.22 * sin(time * 1.8)),
           16,
           dt,
         );
         hand.rotation.z = weapon ? -0.14 : 0.12;
       }
       // Aim in actor space so the strike crosses the target regardless of torso rotation.
+      chest.copy(hip.quaternion).multiply(spine.quaternion);
       relative
-        .copy(hip.quaternion)
-        .multiply(spine.quaternion)
+        .copy(chest)
         .multiply(arms[0].arm.quaternion)
         .multiply(arms[0].elbow.quaternion)
         .multiply(arms[0].hand.quaternion);
       dir.set(-0.74, -0.37 + 0.12 * walk + 0.17 * landing, 0.52);
       if (cut) {
         const u = smooth(t, 0.61, 1);
-        const arc = (u - 0.8) * 2.4 * reverse;
+        const arc = reverse < 0 ? 1.14 - 1.68 * u : (u - 0.8) * 2.4;
         if (over) dir.set(-0.14, Math.cos(u * 2.03), Math.sin(u * 2.03));
         else dir.set(sin(arc), 0.52 - 0.78 * u, cos(arc));
       } else if (p === "spin") dir.set(-1, 0.04, 0.1);
@@ -669,7 +684,42 @@ export function ashGuard(b: BossDef): RiggedEntity {
       else if (wind > 0.1) dir.set(-0.42, wind, 0.58);
       aim.setFromUnitVectors(axis, dir.normalize());
       poseQ.slerp(aim, 1 - Math.exp(-dt * (cut ? 20 : 10)));
+      // Project the interpolated blade onto a safe forward cone in chest space.
+      // Only constrain inward sweeps. Preserve the outward guard and vertical lift.
+      localBlade
+        .copy(axis)
+        .applyQuaternion(poseQ)
+        .applyQuaternion(chest.invert());
+      if (localBlade.x > 0 && localBlade.z < 0.54 * localBlade.x) {
+        dir.copy(localBlade);
+        dir.z = 0.54 * dir.x;
+        dir.normalize();
+        chest.invert();
+        correction.setFromUnitVectors(
+          localBlade.applyQuaternion(chest),
+          dir.applyQuaternion(chest),
+        );
+        poseQ.premultiply(correction).normalize();
+      }
       sword.quaternion.copy(relative.invert()).multiply(poseQ);
+      // Keep the blade outside the forearm even while the elbow folds for an overhead cut.
+      localBlade
+        .copy(axis)
+        .applyQuaternion(sword.quaternion)
+        .applyQuaternion(arms[0].hand.quaternion);
+      if (localBlade.y > 0.61) {
+        dir.copy(localBlade).setY(0);
+        if (dir.lengthSq() < 1e-8) dir.set(0, 0, 1);
+        dir.setLength(Math.sqrt(1 - 0.61 ** 2)).setY(0.61);
+        correction.setFromUnitVectors(localBlade, dir);
+        sword.quaternion.premultiply(
+          aim
+            .copy(arms[0].hand.quaternion)
+            .invert()
+            .multiply(correction)
+            .multiply(arms[0].hand.quaternion),
+        );
+      }
       ember.emissiveIntensity =
         1.7 + wind * 3 + prep * 2 + (root.userData.phase ?? 1) * 0.34;
       iron.emissive.set(b.colorGlow).multiplyScalar(state.flash * 0.86);
