@@ -28,6 +28,8 @@ import {
 import { BossPose, RiggedEntity, loadRiggedHero } from './realModels';
 import { CinematicCamera } from './CinematicCamera';
 import { BossAI } from './BossAI';
+import { resolveArenaCollision } from './arenaBuilder';
+import { createImpactCraterTexture, createSmokePuffTexture } from './textures';
 import { audioEngine } from '../audio/AudioEngine';
 
 export interface GameViewportHandle {
@@ -81,6 +83,35 @@ interface SlashArc {
   life: number;
   maxLife: number;
   rotSpeed: number;
+}
+
+interface ShockwaveRing {
+  mesh: THREE.Mesh;
+  life: number;
+  maxLife: number;
+  maxRadius: number;
+}
+
+interface FootDustPuff {
+  sprite: THREE.Sprite;
+  vel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+  startScale: number;
+}
+
+interface StoneDebris {
+  mesh: THREE.Mesh;
+  vel: THREE.Vector3;
+  rotVel: THREE.Vector3;
+  life: number;
+  maxLife: number;
+}
+
+interface CraterDecal {
+  mesh: THREE.Mesh;
+  life: number;
+  maxLife: number;
 }
 
 interface Projectile {
@@ -161,7 +192,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
       });
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
-      renderer.toneMappingExposure = 1.16;
+      renderer.toneMappingExposure = 0.96;
       renderer.setPixelRatio(
         isSoftwareGl
           ? 1
@@ -185,6 +216,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
       const pmrem = new THREE.PMREMGenerator(renderer);
       const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
       scene.environment = envTex;
+      scene.environmentIntensity = 0.24;
       pmrem.dispose();
 
       const camera = new THREE.PerspectiveCamera(
@@ -192,37 +224,38 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
         (container.clientWidth || window.innerWidth) /
           Math.max(1, container.clientHeight || window.innerHeight),
         0.1,
-        180,
+        220,
       );
       const camCtrl = new CinematicCamera();
 
-      // Balanced open-air lighting rig
-      const hemi = new THREE.HemisphereLight(0xb8c8de, 0x3b3532, 1.45);
+      // Natural matte open-air daylight/twilight lighting rig (zero harsh glare!)
+      const hemi = new THREE.HemisphereLight(0xb8c8de, 0x4b423b, 1.32);
       scene.add(hemi);
 
-      const keyLight = new THREE.DirectionalLight(0xfff0d8, 2.75);
-      keyLight.position.set(10, 19, 14);
+      const keyLight = new THREE.DirectionalLight(0xffe8c8, 2.48);
+      keyLight.position.set(19, 19, 14);
       if (!isSoftwareGl) {
         keyLight.castShadow = true;
-        keyLight.shadow.mapSize.set(1024, 1024);
+        keyLight.shadow.mapSize.set(2048, 2048);
+        keyLight.shadow.radius = 3.2;
         keyLight.shadow.camera.near = 2;
-        keyLight.shadow.camera.far = 48;
-        const d = 17;
+        keyLight.shadow.camera.far = 65;
+        const d = 21;
         keyLight.shadow.camera.left = -d;
         keyLight.shadow.camera.right = d;
         keyLight.shadow.camera.top = d;
         keyLight.shadow.camera.bottom = -d;
-        keyLight.shadow.bias = -0.0005;
-        keyLight.shadow.normalBias = 0.03;
+        keyLight.shadow.bias = -0.00045;
+        keyLight.shadow.normalBias = 0.032;
       }
       scene.add(keyLight);
 
-      const rimLight = new THREE.DirectionalLight(0xa3c8ff, 1.25);
-      rimLight.position.set(-12, 11, -14);
+      const rimLight = new THREE.DirectionalLight(0x9fb8d8, 0.68);
+      rimLight.position.set(-16, 12, -18);
       scene.add(rimLight);
 
-      const accentPoint = new THREE.PointLight(0xf59e0b, 3.0, 20, 1.4);
-      accentPoint.position.set(0, 3.8, 0);
+      const accentPoint = new THREE.PointLight(0xd99b52, 0.55, 22, 1.8);
+      accentPoint.position.set(0, 4.2, -12);
       scene.add(accentPoint);
 
       // Scene holders
@@ -237,11 +270,36 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
       // VFX pools
       const bursts: BurstParticle[] = [];
       const slashes: SlashArc[] = [];
+      const shockwaves: ShockwaveRing[] = [];
+      const footDusts: FootDustPuff[] = [];
+      const stoneDebris: StoneDebris[] = [];
+      const craterDecals: CraterDecal[] = [];
       const projectiles: Projectile[] = [];
       const telegraphs: TelegraphZone[] = [];
       const burstGeo = new THREE.OctahedronGeometry(0.11);
       const slashGeo = new THREE.TorusGeometry(1.5, 0.09, 6, 22, Math.PI * 0.85);
       const projGeo = new THREE.OctahedronGeometry(0.24);
+      const shockwaveGeo = new THREE.RingGeometry(0.68, 1.0, 36);
+      const craterGeo = new THREE.PlaneGeometry(1, 1);
+      const debrisGeo = new THREE.DodecahedronGeometry(0.085, 0);
+      const debrisMat = new THREE.MeshStandardMaterial({
+        color: 0x6c655c,
+        roughness: 0.94,
+        metalness: 0.0,
+        envMapIntensity: 0.14,
+      });
+      const smokePuffTex = createSmokePuffTexture();
+      const craterTex = createImpactCraterTexture();
+      let heroDustTimer = 0;
+      let bossDustTimer = 0;
+
+      const clearCraters = () => {
+        while (craterDecals.length > 0) {
+          const cd = craterDecals.pop()!;
+          scene.remove(cd.mesh);
+          (cd.mesh.material as THREE.Material).dispose();
+        }
+      };
 
       const spawnBurst = (pos: THREE.Vector3, colorHex: number, count = 14, speed = 5.5) => {
         for (let i = 0; i < count; i++) {
@@ -283,6 +341,131 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
         m.scale.setScalar(scale);
         scene.add(m);
         slashes.push({ mesh: m, life: 0.26, maxLife: 0.26, rotSpeed: 7.5 });
+      };
+
+      const spawnShockwave = (pos: THREE.Vector3, maxRadius = 3.8, dustColorHex = 0x8f8578) => {
+        const mat = new THREE.MeshBasicMaterial({
+          color: dustColorHex,
+          transparent: true,
+          opacity: 0.56,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+          blending: THREE.NormalBlending,
+        });
+        const m = new THREE.Mesh(shockwaveGeo, mat);
+        m.rotation.x = -Math.PI / 2;
+        m.position.set(pos.x, 0.06, pos.z);
+        m.scale.setScalar(0.35);
+        scene.add(m);
+        shockwaves.push({ mesh: m, life: 0.52, maxLife: 0.52, maxRadius });
+
+        // Earthy stone/ash dust chips tossed outward around the ring
+        const chipCount = 7;
+        for (let i = 0; i < chipCount; i++) {
+          const a = (i / chipCount) * Math.PI * 2 + Math.random() * 0.5;
+          const spMat = new THREE.SpriteMaterial({
+            map: smokePuffTex,
+            color: dustColorHex,
+            transparent: true,
+            opacity: 0.44,
+            depthWrite: false,
+            blending: THREE.NormalBlending,
+          });
+          const sp = new THREE.Sprite(spMat);
+          sp.position.set(pos.x + Math.cos(a) * 0.6, 0.35, pos.z + Math.sin(a) * 0.6);
+          const sc = 0.7 + Math.random() * 0.5;
+          sp.scale.set(sc, sc, 1);
+          scene.add(sp);
+          footDusts.push({
+            sprite: sp,
+            vel: new THREE.Vector3(Math.cos(a) * (2.2 + Math.random() * 1.4), 0.9 + Math.random() * 0.9, Math.sin(a) * (2.2 + Math.random() * 1.4)),
+            life: 0.65,
+            maxLife: 0.65,
+            startScale: sc,
+          });
+        }
+
+        // Round 2 #18: Persistent cracked-stone impact crater decal (recycled max 14)
+        if (craterDecals.length >= 14) {
+          const oldest = craterDecals.shift()!;
+          scene.remove(oldest.mesh);
+          (oldest.mesh.material as THREE.Material).dispose();
+        }
+        const cMat = new THREE.MeshStandardMaterial({
+          map: craterTex,
+          transparent: true,
+          opacity: 0.72,
+          roughness: 0.98,
+          metalness: 0.0,
+          depthWrite: false,
+          polygonOffset: true,
+          polygonOffsetFactor: -3,
+          polygonOffsetUnits: -3,
+        });
+        const cMesh = new THREE.Mesh(craterGeo, cMat);
+        cMesh.rotation.x = -Math.PI / 2;
+        cMesh.rotation.z = Math.random() * Math.PI * 2;
+        cMesh.position.set(pos.x, 0.018, pos.z);
+        const cSize = Math.min(5.2, Math.max(2.0, maxRadius * 0.85));
+        cMesh.scale.set(cSize, cSize, 1);
+        cMesh.receiveShadow = true;
+        scene.add(cMesh);
+        craterDecals.push({ mesh: cMesh, life: 24, maxLife: 24 });
+
+        // Round 2 #19: 3D gravity-bouncing matte stone debris shards
+        const shardCount = 9;
+        for (let i = 0; i < shardCount; i++) {
+          if (stoneDebris.length > 54) break;
+          const a = Math.random() * Math.PI * 2;
+          const speed = 2.4 + Math.random() * 3.8;
+          const shard = new THREE.Mesh(debrisGeo, debrisMat);
+          shard.position.set(pos.x + Math.cos(a) * 0.35, 0.16, pos.z + Math.sin(a) * 0.35);
+          shard.scale.set(
+            0.7 + Math.random() * 0.9,
+            0.5 + Math.random() * 0.8,
+            0.7 + Math.random() * 0.9,
+          );
+          shard.castShadow = true;
+          scene.add(shard);
+          stoneDebris.push({
+            mesh: shard,
+            vel: new THREE.Vector3(Math.cos(a) * speed, 3.2 + Math.random() * 3.4, Math.sin(a) * speed),
+            rotVel: new THREE.Vector3(
+              (Math.random() - 0.5) * 12,
+              (Math.random() - 0.5) * 12,
+              (Math.random() - 0.5) * 12,
+            ),
+            life: 1.55 + Math.random() * 0.65,
+            maxLife: 2.2,
+          });
+        }
+      };
+
+      const spawnFootDust = (pos: THREE.Vector3, scale = 0.62) => {
+        if (footDusts.length > 48) return;
+        const spMat = new THREE.SpriteMaterial({
+          map: smokePuffTex,
+          color: 0x9b9082,
+          transparent: true,
+          opacity: 0.32,
+          depthWrite: false,
+          blending: THREE.NormalBlending,
+        });
+        const sp = new THREE.Sprite(spMat);
+        sp.position.set(
+          pos.x + (Math.random() - 0.5) * 0.45,
+          0.22,
+          pos.z + (Math.random() - 0.5) * 0.45,
+        );
+        sp.scale.set(scale, scale, 1);
+        scene.add(sp);
+        footDusts.push({
+          sprite: sp,
+          vel: new THREE.Vector3((Math.random() - 0.5) * 0.65, 0.65 + Math.random() * 0.4, (Math.random() - 0.5) * 0.65),
+          life: 0.48,
+          maxLife: 0.48,
+          startScale: scale,
+        });
       };
 
       const spawnTelegraph = (
@@ -559,6 +742,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
         const myToken = ++loadToken;
 
         if (env) {
+          env.markDisposed();
           scene.remove(env.group);
           env.disposables.forEach((d) => d.dispose());
           env = null;
@@ -580,13 +764,18 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
         clearLoot();
         clearTelegraphs();
         clearProjectiles();
+        clearCraters();
+        while (stoneDebris.length > 0) {
+          const sd = stoneDebris.pop()!;
+          scene.remove(sd.mesh);
+        }
 
         scene.environmentIntensity = envKind === 'arena' ? .38 : 1;
         renderer.toneMappingExposure = envKind === 'arena' ? .92 : 1.16;
         env = buildEnvironment(envKind, biomeIdx, maxAniso);
         scene.add(env.group);
         scene.background = new THREE.Color(env.fogColor);
-        scene.fog = new THREE.FogExp2(env.fogColor, 0.011);
+        scene.fog = new THREE.FogExp2(env.fogColor, 0.0115);
         keyLight.color.setHex(env.keyColor);
         hemi.color.setHex(env.hemiSky);
         hemi.groundColor.setHex(env.hemiGround);
@@ -804,6 +993,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
           slowMoTimer = 0.32;
           camCtrl.setMode('finisher', 1.0);
           camCtrl.addShake(0.7);
+          spawnShockwave(bossPos, 4.2, 0x9c8f7d);
         } else if (isCrit) {
           hitstopTimer = 0.04;
           camCtrl.setMode('critZoom', 0.5);
@@ -833,6 +1023,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
             bossPhase = nextPhase;
             showBanner(`FASE ${bossPhase}`, `${p.boss.name} libera todo o seu poder!`);
             spawnBurst(bossPos, new THREE.Color(p.boss.colorGlow).getHex(), 32, 8.2);
+            spawnShockwave(bossPos, 6.4, 0x8f8274);
             slowMoTimer = 0.42;
             camCtrl.setMode('specialOrbit', 1.4);
             camCtrl.addShake(0.55);
@@ -847,6 +1038,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
           slowMoTimer = 0.7;
           camCtrl.setMode('victory');
           spawnBurst(bossPos, 0xfde68a, 42, 9.0);
+          spawnShockwave(bossPos, 5.8, 0x9e9282);
           audioEngine.playVictory();
           p.onBossDefeated({ elapsed: combatElapsed, maxHit: maxHitDone, combos: comboCount });
         }
@@ -1063,6 +1255,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
         heroRig?.playOneShot('roll', 1.5);
         audioEngine.playDodge();
         spawnBurst(heroPos, 0x99f6e4, 7, 3.0);
+        spawnFootDust(heroPos, 0.92);
         pushFloat(heroPos, 'ESQUIVA', '#5eead4', { scale: 0.85 });
       };
 
@@ -1502,11 +1695,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
           if (spdNow > 0.18) {
             heroPos.x += moveVx * rawDt;
             heroPos.z += moveVz * rawDt;
-            const r = Math.hypot(heroPos.x, heroPos.z);
-            if (r > 15.8) {
-              heroPos.x *= 15.8 / r;
-              heroPos.z *= 15.8 / r;
-            }
+            resolveArenaCollision(heroPos, 0.55, env.arenaRadius, env.colliders);
             heroYaw = dampAngle(heroYaw, Math.atan2(moveVx, moveVz), 14, rawDt);
             heroMoving = true;
             heroSpeed = spdNow;
@@ -1635,11 +1824,9 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
             }
           }
 
-          // Wide spacious playable arena radius (15.4m)
-          const hr = Math.hypot(heroPos.x, heroPos.z);
-          if (hr > 15.4) {
-            heroPos.x *= 15.4 / hr;
-            heroPos.z *= 15.4 / hr;
+          // Solid collision against stone curb, columns, and braziers (no walking through objects!)
+          if (env) {
+            resolveArenaCollision(heroPos, 0.58, env.arenaRadius, env.colliders);
           }
 
         // Souls-like Boss AI: strafing footwork, backsteps, 3-hit combos, dash lunges, aerial leaps & spin flurries!
@@ -1666,6 +1853,9 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
               },
               getElementHex: (el) => ELEMENTS[el]?.hex ?? 0xef4444,
             });
+            if (env) {
+              resolveArenaCollision(bossPos, 1.15, env.arenaRadius, env.colliders);
+            }
             bossYaw = dampAngle(bossYaw, res.yaw, 14, dt);
             bossMoving = res.moving;
             bossSpeed = res.speed;
@@ -1683,6 +1873,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
             if (t.remaining <= 0) {
               const hitDist = Math.hypot(heroPos.x - t.x, heroPos.z - t.z);
               spawnBurst(new THREE.Vector3(t.x, 0, t.z), ELEMENTS[t.element].hex, 18, 5.5);
+              spawnShockwave(new THREE.Vector3(t.x, 0, t.z), Math.max(2.6, t.radius * 1.15), 0x8a7e70);
               if (hitDist <= t.radius + 0.35) {
                 dealDamageToPlayer(t.damage, t.element, t.status);
               } else {
@@ -1753,12 +1944,24 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
         }
 
         if (env) {
-          env.particles.rotation.y += rawDt * 0.04;
+          env.update(rawDt, elapsed);
           env.interactiveStations.forEach((st, i) => {
             const active = st.id === hoveredStation || st.id === nearestHubStation;
             st.ring.scale.setScalar(active ? 1.32 : 1 + Math.sin(elapsed * 2 + i) * 0.05);
             (st.ring.material as THREE.MeshBasicMaterial).opacity = active ? 0.95 : 0.45;
           });
+        }
+
+        // Grounded footstep dust puffs under brisk movement
+        heroDustTimer -= rawDt;
+        if (heroMoving && heroSpeed > 3.6 && heroDustTimer <= 0) {
+          heroDustTimer = dodgeTimer > 0 ? 0.05 : 0.16;
+          spawnFootDust(heroPos, dodgeTimer > 0 ? 0.8 : 0.52);
+        }
+        bossDustTimer -= rawDt;
+        if (bossMoving && bossSpeed > 2.2 && bossDustTimer <= 0) {
+          bossDustTimer = 0.24;
+          spawnFootDust(bossPos, 0.88);
         }
         lootGroup.children.forEach((g: THREE.Object3D, i: number) => {
           g.rotation.y += rawDt * 1.1;
@@ -1788,6 +1991,69 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
             scene.remove(s.mesh);
             (s.mesh.material as THREE.Material).dispose();
             slashes.splice(i, 1);
+          }
+        }
+        for (let i = shockwaves.length - 1; i >= 0; i--) {
+          const sw = shockwaves[i];
+          sw.life -= rawDt;
+          const t = 1 - Math.max(0, sw.life / sw.maxLife);
+          const rad = 0.35 + (1 - Math.pow(1 - t, 2.4)) * sw.maxRadius;
+          sw.mesh.scale.setScalar(rad);
+          (sw.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, (1 - t) * 0.56);
+          if (sw.life <= 0) {
+            scene.remove(sw.mesh);
+            (sw.mesh.material as THREE.Material).dispose();
+            shockwaves.splice(i, 1);
+          }
+        }
+        for (let i = footDusts.length - 1; i >= 0; i--) {
+          const fd = footDusts[i];
+          fd.life -= rawDt;
+          const t = 1 - Math.max(0, fd.life / fd.maxLife);
+          fd.sprite.position.addScaledVector(fd.vel, rawDt);
+          fd.vel.multiplyScalar(1 - rawDt * 2.2);
+          const sc = fd.startScale * (1 + t * 1.45);
+          fd.sprite.scale.set(sc, sc, 1);
+          fd.sprite.material.opacity = Math.max(0, (1 - t) * 0.36);
+          if (fd.life <= 0) {
+            scene.remove(fd.sprite);
+            fd.sprite.material.dispose();
+            footDusts.splice(i, 1);
+          }
+        }
+        for (let i = stoneDebris.length - 1; i >= 0; i--) {
+          const sd = stoneDebris[i];
+          sd.life -= rawDt;
+          sd.vel.y -= 14.5 * rawDt;
+          sd.mesh.position.addScaledVector(sd.vel, rawDt);
+          sd.mesh.rotation.x += sd.rotVel.x * rawDt;
+          sd.mesh.rotation.y += sd.rotVel.y * rawDt;
+          sd.mesh.rotation.z += sd.rotVel.z * rawDt;
+          if (sd.mesh.position.y < 0.05) {
+            sd.mesh.position.y = 0.05;
+            sd.vel.y = Math.abs(sd.vel.y) * 0.34;
+            sd.vel.x *= 0.62;
+            sd.vel.z *= 0.62;
+            sd.rotVel.multiplyScalar(0.55);
+          }
+          if (sd.life <= 0.35) {
+            sd.mesh.scale.multiplyScalar(Math.max(0.01, 1 - rawDt * 3.5));
+          }
+          if (sd.life <= 0) {
+            scene.remove(sd.mesh);
+            stoneDebris.splice(i, 1);
+          }
+        }
+        for (let i = craterDecals.length - 1; i >= 0; i--) {
+          const cd = craterDecals[i];
+          cd.life -= rawDt;
+          if (cd.life < 4.5) {
+            (cd.mesh.material as THREE.MeshStandardMaterial).opacity = Math.max(0, (cd.life / 4.5) * 0.72);
+          }
+          if (cd.life <= 0) {
+            scene.remove(cd.mesh);
+            (cd.mesh.material as THREE.Material).dispose();
+            craterDecals.splice(i, 1);
           }
         }
 
@@ -1868,13 +2134,37 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
         burstGeo.dispose();
         slashGeo.dispose();
         projGeo.dispose();
+        shockwaveGeo.dispose();
+        craterGeo.dispose();
+        debrisGeo.dispose();
+        debrisMat.dispose();
+        smokePuffTex.dispose();
+        craterTex.dispose();
+        clearCraters();
+        stoneDebris.forEach((sd) => scene.remove(sd.mesh));
+        shockwaves.forEach((sw) => {
+          scene.remove(sw.mesh);
+          (sw.mesh.material as THREE.Material).dispose();
+        });
+        footDusts.forEach((fd) => {
+          scene.remove(fd.sprite);
+          fd.sprite.material.dispose();
+        });
         envTex.dispose();
-        if (env) env.disposables.forEach((d) => d.dispose());
+        if (env) {
+          env.markDisposed();
+          env.disposables.forEach((d) => d.dispose());
+        }
         renderer.dispose();
       };
     }, []);
 
-    return <div ref={mountRef} className="w-full h-full relative" />;
+    return (
+      <div className="w-full h-full relative overflow-hidden">
+        <div ref={mountRef} className="w-full h-full relative" />
+        <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(ellipse_at_center,transparent_58%,rgba(12,10,9,0.38)_100%)]" />
+      </div>
+    );
   },
 );
 GameViewport.displayName = 'GameViewport';

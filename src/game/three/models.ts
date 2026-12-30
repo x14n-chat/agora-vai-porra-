@@ -2,13 +2,8 @@ import * as THREE from 'three';
 import { BossDef, HeroId, HubStation, RarityId } from '../types';
 import { BIOMES } from '../data/bosses';
 import { RARITIES } from '../data/items';
-import {
-  createContactShadowTexture,
-  createGlowSpriteTexture,
-  createRuneCircleTexture,
-  createSkyGradientTexture,
-  createStoneFloorTexture,
-} from './textures';
+import { createContactShadowTexture } from './textures';
+import { ArenaCollider, buildOrganicArena } from './arenaBuilder';
 
 export interface ArticulatedActor {
   root: THREE.Group;
@@ -600,7 +595,11 @@ export interface BuiltEnvironment {
   group: THREE.Group;
   particles: THREE.Points;
   interactiveStations: Array<{ id: HubStation; mesh: THREE.Object3D; ring: THREE.Mesh; label: string; color: number }>;
+  colliders: ArenaCollider[];
+  arenaRadius: number;
   disposables: Array<{ dispose: () => void }>;
+  markDisposed: () => void;
+  update: (dt: number, elapsed: number) => void;
   fogColor: number;
   skyTop: number;
   skyHorizon: number;
@@ -615,245 +614,104 @@ export function buildEnvironment(
   maxAniso = 4,
 ): BuiltEnvironment {
   const biome = kind === 'hub' ? BIOMES[0] : kind === 'trial' ? BIOMES[6] : BIOMES[biomeIndex % BIOMES.length];
-  const group = new THREE.Group();
+  const core = buildOrganicArena(kind, biome, maxAniso);
+  const { group, particles, colliders, arenaRadius, disposables, markDisposed } = core;
   const interactiveStations: BuiltEnvironment['interactiveStations'] = [];
-  const disposables: Array<{ dispose: () => void }> = [];
 
-  // Sky dome gradient
-  const skyTex = createSkyGradientTexture(biome.skyTop, biome.skyHorizon);
-  const skyMat = new THREE.MeshBasicMaterial({ map: skyTex, side: THREE.BackSide, fog: false });
-  const skyDome = new THREE.Mesh(new THREE.SphereGeometry(95, 24, 16), skyMat);
-  group.add(skyDome);
-  disposables.push(skyTex, skyMat, skyDome.geometry);
-
-  // Vast ground extending well beyond playable arena with subtle reflective sheen
-  const floorTex = createStoneFloorTexture(biome.groundColor, biome.groundAccent, maxAniso);
-  const floorMat = new THREE.MeshStandardMaterial({
-    map: floorTex.map,
-    bumpMap: floorTex.bumpMap,
-    bumpScale: 0.05,
-    roughness: kind === 'arena' ? 0.38 : 0.72,
-    metalness: kind === 'arena' ? 0.32 : 0.16,
-  });
-  const ground = new THREE.Mesh(new THREE.CylinderGeometry(72, 72, 0.4, 48), floorMat);
-  ground.position.y = -0.2;
-  ground.receiveShadow = true;
-  group.add(ground);
-  disposables.push(floorTex.map, floorTex.bumpMap, floorMat, ground.geometry);
-
-  // Subtle mirror water film on open-air arenas for crisp sky/boss reflection depth
-  if (kind === 'arena') {
-    const waterFilm = new THREE.Mesh(
-      new THREE.CircleGeometry(14.6, 48),
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color(biome.skyHorizon).lerp(new THREE.Color(biome.groundColor), 0.4),
-        roughness: 0.08,
-        metalness: 0.78,
-        transparent: true,
-        opacity: 0.24,
-      }),
-    );
-    waterFilm.rotation.x = -Math.PI / 2;
-    waterFilm.position.y = 0.012;
-    waterFilm.receiveShadow = true;
-    group.add(waterFilm);
-    disposables.push(waterFilm.geometry, waterFilm.material as THREE.Material);
-  }
-
-  // Raised fighting dais with engraved rune circle
-  const runeTex = createRuneCircleTexture(biome.groundAccent, maxAniso);
-  const runeMat = new THREE.MeshBasicMaterial({
-    map: runeTex,
-    transparent: true,
-    opacity: kind === 'hub' ? 0.65 : 0.5,
-    depthWrite: false,
-    polygonOffset: true,
-    polygonOffsetFactor: -1,
-    polygonOffsetUnits: -1,
-  });
-  const runeSize = kind === 'hub' ? 22 : 16;
-  const runePlane = new THREE.Mesh(new THREE.PlaneGeometry(runeSize, runeSize), runeMat);
-  runePlane.rotation.x = -Math.PI / 2;
-  runePlane.position.y = 0.02;
-  group.add(runePlane);
-  disposables.push(runeTex, runeMat, runePlane.geometry);
-
-  // Outer carved stone ruins + monumental Ring Arch framing the boss against the sky!
-  const pillarMat = new THREE.MeshStandardMaterial({
-    color: biome.pillarColor,
-    roughness: 0.74,
-    metalness: 0.12,
-  });
-  const accentMat = new THREE.MeshStandardMaterial({
-    color: biome.groundAccent,
-    emissive: biome.groundAccent,
-    emissiveIntensity: 1.85,
-    roughness: 0.25,
-  });
-  disposables.push(pillarMat, accentMat);
-
-  if (kind === 'arena' || kind === 'trial') {
-    // Giant Stone Ring Gate & Ascending Staircase directly behind the boss (-Z)
-    const archGroup = new THREE.Group();
-    archGroup.position.set(0, 0, -14.8);
-    const ringArch = new THREE.Mesh(new THREE.TorusGeometry(6.8, 0.92, 12, 42), pillarMat);
-    ringArch.position.y = 6.2;
-    ringArch.castShadow = true;
-    ringArch.receiveShadow = true;
-    const innerRim = new THREE.Mesh(new THREE.TorusGeometry(5.85, 0.14, 8, 42), accentMat);
-    innerRim.position.y = 6.2;
-    archGroup.add(ringArch, innerRim);
-
-    // Grand stone steps climbing into the ring arch
-    for (let s = 0; s < 8; s++) {
-      const step = new THREE.Mesh(
-        new THREE.BoxGeometry(5.6, 0.45, 0.85),
-        pillarMat,
-      );
-      step.position.set(0, 0.22 + s * 0.42, 2.2 - s * 0.62);
-      step.receiveShadow = true;
-      archGroup.add(step);
-    }
-    group.add(archGroup);
-
-    // Flanking broken temple colonnades (twin columns + stone lintel) framing the horizon
-    [-1, 1].forEach((side) => {
-      const colGroup = new THREE.Group();
-      colGroup.position.set(side * 11.2, 0, -11.4);
-      colGroup.rotation.y = side * -0.45;
-      [-2.1, 2.1].forEach((ox) => {
-        const base = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.6, 1.5), pillarMat);
-        base.position.set(ox, 0.3, 0);
-        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.62, 6.8, 12), pillarMat);
-        col.position.set(ox, 4.0, 0);
-        col.castShadow = true;
-        const cap = new THREE.Mesh(new THREE.BoxGeometry(1.55, 0.5, 1.55), pillarMat);
-        cap.position.set(ox, 7.6, 0);
-        colGroup.add(base, col, cap);
-      });
-      const lintel = new THREE.Mesh(new THREE.BoxGeometry(6.1, 0.82, 1.55), pillarMat);
-      lintel.position.set(0, 8.2, 0);
-      lintel.castShadow = true;
-      colGroup.add(lintel);
-      group.add(colGroup);
-    });
-  }
-
-  const ringRadius = kind === 'hub' ? 16 : 16.5;
-  const pillarCount = kind === 'hub' ? 12 : 10;
-  for (let i = 0; i < pillarCount; i++) {
-    const a = (i / pillarCount) * Math.PI * 2;
-    const px = Math.cos(a) * ringRadius;
-    const pz = Math.sin(a) * ringRadius;
-    // Keep front-north view of monumental ring arch clear
-    if ((kind === 'arena' || kind === 'trial') && pz < -9 && Math.abs(px) < 10) continue;
-    const h = 3.8 + (i % 3) * 1.45;
-
-    const pGroup = new THREE.Group();
-    pGroup.position.set(px, 0, pz);
-    pGroup.rotation.y = -a + Math.PI / 2;
-
-    const plinth = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.7, 1.7), pillarMat);
-    plinth.position.y = 0.35;
-    plinth.receiveShadow = true;
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.58, h, 8), pillarMat);
-    shaft.position.y = 0.7 + h / 2;
-    shaft.castShadow = true;
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.45, 1.3), pillarMat);
-    cap.position.y = 0.7 + h;
-
-    const ember = new THREE.Mesh(new THREE.OctahedronGeometry(0.3), accentMat);
-    ember.position.y = 1.32 + h;
-
-    pGroup.add(plinth, shaft, cap, ember);
-    group.add(pGroup);
-  }
-
-  // Distant monumental silhouette spires fading into fog (depth layering)
-  const spireGeo = new THREE.ConeGeometry(3.2, 22, 6);
-  const spireMesh = new THREE.InstancedMesh(spireGeo, pillarMat, 18);
-  const dummy = new THREE.Object3D();
-  for (let i = 0; i < 18; i++) {
-    const a = (i / 18) * Math.PI * 2 + 0.12;
-    const r = 36 + (i % 3) * 8;
-    const sc = 0.8 + ((i * 7) % 5) * 0.24;
-    dummy.position.set(Math.cos(a) * r, 8 * sc, Math.sin(a) * r);
-    dummy.scale.set(sc, sc * 1.25, sc);
-    dummy.rotation.y = i * 1.1;
-    dummy.updateMatrix();
-    spireMesh.setMatrixAt(i, dummy.matrix);
-  }
-  spireMesh.computeBoundingSphere();
-  group.add(spireMesh);
-  disposables.push(spireGeo);
-
-  // Hub Central 3D Interactive NPC Stations
+  // Hub Central 3D Interactive NPC Stations (matte weathered stone + solid collision!)
   if (kind === 'hub') {
+    const stonePedMat = new THREE.MeshStandardMaterial({
+      color: biome.pillarColor,
+      roughness: 0.92,
+      metalness: 0.0,
+      envMapIntensity: 0.2,
+    });
+    const bronzeMat = new THREE.MeshStandardMaterial({
+      color: 0x8a7554,
+      roughness: 0.62,
+      metalness: 0.55,
+      envMapIntensity: 0.3,
+    });
+    disposables.push(stonePedMat, bronzeMat);
+
     const stations: Array<{ id: HubStation; label: string; angle: number; dist: number; color: number }> = [
-      { id: 'portal', label: 'Portal das Arenas', angle: Math.PI * 1.5, dist: 9.2, color: 0xf97316 },
-      { id: 'ferreiro', label: 'Ferreiro', angle: Math.PI * 1.15, dist: 8.6, color: 0xef4444 },
-      { id: 'comerciante', label: 'Comerciante', angle: Math.PI * 1.85, dist: 8.6, color: 0xf59e0b },
-      { id: 'mestre', label: 'Mestre de Habilidades', angle: Math.PI * 0.82, dist: 8.8, color: 0xa78bfa },
-      { id: 'alquimista', label: 'Alquimista', angle: Math.PI * 0.18, dist: 8.8, color: 0x34d399 },
-      { id: 'bau', label: 'Baú', angle: Math.PI * 0.58, dist: 8.6, color: 0x60a5fa },
-      { id: 'treinamento', label: 'Treinamento DPS', angle: Math.PI * 0.42, dist: 8.6, color: 0xfde68a },
-      { id: 'ranking', label: 'Ranking', angle: Math.PI * 1.32, dist: 11.2, color: 0xe2e8f0 },
+      { id: 'portal', label: 'Portal das Arenas', angle: Math.PI * 1.5, dist: 10.6, color: 0xc27849 },
+      { id: 'ferreiro', label: 'Ferreiro', angle: Math.PI * 1.15, dist: 9.4, color: 0xb85c4b },
+      { id: 'comerciante', label: 'Comerciante', angle: Math.PI * 1.85, dist: 9.4, color: 0xc4954a },
+      { id: 'mestre', label: 'Mestre de Habilidades', angle: Math.PI * 0.82, dist: 9.6, color: 0x8274a8 },
+      { id: 'alquimista', label: 'Alquimista', angle: Math.PI * 0.18, dist: 9.6, color: 0x4f9476 },
+      { id: 'bau', label: 'Baú', angle: Math.PI * 0.58, dist: 9.2, color: 0x5c7ea3 },
+      { id: 'treinamento', label: 'Treinamento DPS', angle: Math.PI * 0.42, dist: 9.2, color: 0xb8a369 },
+      { id: 'ranking', label: 'Ranking', angle: Math.PI * 1.32, dist: 11.4, color: 0x9aa3ad },
     ];
 
     stations.forEach((st) => {
+      const x = Math.cos(st.angle) * st.dist;
+      const z = Math.sin(st.angle) * st.dist;
       const node = new THREE.Group();
-      node.position.set(Math.cos(st.angle) * st.dist, 0, Math.sin(st.angle) * st.dist);
+      node.position.set(x, 0, z);
       node.userData = { hubStation: st.id };
 
-      const stMat = new THREE.MeshStandardMaterial({
+      const accentMat = new THREE.MeshStandardMaterial({
         color: st.color,
+        roughness: 0.72,
+        metalness: 0.18,
         emissive: st.color,
-        emissiveIntensity: 1.6,
-        roughness: 0.2,
+        emissiveIntensity: 0.18,
       });
+      disposables.push(accentMat);
 
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.15, 0.28, 12), pillarMat);
-      base.position.y = 0.14;
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 1.18, 0.34, 18), stonePedMat);
+      base.position.y = 0.17;
+      base.receiveShadow = true;
+      base.castShadow = true;
       node.add(base);
 
       if (st.id === 'portal') {
-        const arch = new THREE.Mesh(new THREE.TorusGeometry(2.1, 0.26, 10, 28, Math.PI), pillarMat);
-        arch.position.y = 1.6;
-        const vortex = new THREE.Mesh(
-          new THREE.CircleGeometry(1.85, 28),
-          new THREE.MeshBasicMaterial({
-            color: st.color,
-            transparent: true,
-            opacity: 0.48,
-            side: THREE.DoubleSide,
-          }),
-        );
-        vortex.position.y = 1.6;
-        node.add(arch, vortex);
+        const arch = new THREE.Mesh(new THREE.TorusGeometry(2.15, 0.28, 12, 32, Math.PI), stonePedMat);
+        arch.position.y = 1.65;
+        arch.castShadow = true;
+        const inner = new THREE.Mesh(new THREE.TorusGeometry(1.88, 0.08, 10, 32, Math.PI), bronzeMat);
+        inner.position.y = 1.65;
+        node.add(arch, inner);
         node.lookAt(0, 0, 0);
+        colliders.push({ x, z, r: 1.35 });
       } else {
-        const ped = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.56, 1.35, 8), pillarMat);
-        ped.position.y = 0.85;
-        const crystal = new THREE.Mesh(new THREE.OctahedronGeometry(0.38), stMat);
-        crystal.position.y = 2.0;
-        node.add(ped, crystal);
+        const ped = new THREE.Mesh(
+          new THREE.LatheGeometry(
+            [
+              new THREE.Vector2(0.56, 0.3),
+              new THREE.Vector2(0.36, 0.55),
+              new THREE.Vector2(0.32, 1.25),
+              new THREE.Vector2(0.52, 1.48),
+              new THREE.Vector2(0.01, 1.5),
+            ],
+            14,
+          ),
+          stonePedMat,
+        );
+        ped.castShadow = true;
+        const emblem = new THREE.Mesh(new THREE.DodecahedronGeometry(0.32, 0), accentMat);
+        emblem.position.y = 1.98;
+        emblem.castShadow = true;
+        node.add(ped, emblem);
+        colliders.push({ x, z, r: 0.92 });
       }
 
       const ring = new THREE.Mesh(
-        new THREE.RingGeometry(1.05, 1.28, 28),
+        new THREE.RingGeometry(1.12, 1.3, 32),
         new THREE.MeshBasicMaterial({
           color: st.color,
           transparent: true,
-          opacity: 0.55,
+          opacity: 0.42,
           side: THREE.DoubleSide,
           depthWrite: false,
         }),
       );
       ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.04;
+      ring.position.y = 0.025;
       node.add(ring);
 
-      // Invisible hit proxy for reliable clicking
       const hitProxy = new THREE.Mesh(
         new THREE.CylinderGeometry(1.4, 1.4, 3.2, 8),
         new THREE.MeshBasicMaterial({ visible: false }),
@@ -867,41 +725,21 @@ export function buildEnvironment(
     });
   }
 
-  // Ambient floating ash / elemental motes
-  const pCount = 180;
-  const positions = new Float32Array(pCount * 3);
-  for (let i = 0; i < pCount; i++) {
-    positions[i * 3] = (Math.random() - 0.5) * 32;
-    positions[i * 3 + 1] = Math.random() * 10 + 0.4;
-    positions[i * 3 + 2] = (Math.random() - 0.5) * 32;
-  }
-  const pGeo = new THREE.BufferGeometry();
-  pGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  const glowTex = createGlowSpriteTexture();
-  const pMat = new THREE.PointsMaterial({
-    map: glowTex,
-    color: biome.groundAccent,
-    size: 0.34,
-    transparent: true,
-    opacity: 0.72,
-    depthWrite: false,
-    blending: THREE.AdditiveBlending,
-  });
-  const particles = new THREE.Points(pGeo, pMat);
-  group.add(particles);
-  disposables.push(pGeo, glowTex, pMat);
-
   return {
     group,
     particles,
     interactiveStations,
+    colliders,
+    arenaRadius,
     disposables,
-    fogColor: biome.fogColor,
-    skyTop: biome.skyTop,
-    skyHorizon: biome.skyHorizon,
-    keyColor: biome.keyLightColor,
-    hemiSky: biome.hemiSky,
-    hemiGround: biome.hemiGround,
+    markDisposed,
+    update: core.update,
+    fogColor: core.fogColor,
+    skyTop: core.skyTop,
+    skyHorizon: core.skyHorizon,
+    keyColor: core.keyColor,
+    hemiSky: core.hemiSky,
+    hemiGround: core.hemiGround,
   };
 }
 
