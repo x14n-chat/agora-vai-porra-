@@ -1,3 +1,4 @@
+import { ashGuard } from "./ashGuard.ts";
 import * as T from "three";
 import type { BossDef } from "../types";
 import type { OneShotKind, RiggedEntity } from "./realModels";
@@ -9,6 +10,7 @@ const PI = Math.PI;
 const sides = [-1, 1];
 
 export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
+  if (["cavaleiro", "soberano"].includes(b.archetype)) return ashGuard(b);
   const root = new T.Group();
   root.name = b.name;
   const form = b.archetype,
@@ -1243,6 +1245,9 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
   model.scale.setScalar(scale);
   const weapon = model.getObjectByName("weapon");
   const mixer = new T.AnimationMixer(model);
+  let stride = 0,
+    twist = 0,
+    reach = 0;
   let action: OneShotKind = "hurt",
     progress = 1,
     rate = 1,
@@ -1278,9 +1283,17 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
         t = state.elapsed;
       const dead = action === "death" ? progress : 0;
       const recoil = action === "hurt" ? Math.sin(progress * PI) : 0;
-      const strike = /attack|dash|monster|leapLand/i.test(action)
+      const pulse = /attack|dash|monster|leapLand/i.test(action)
         ? Math.sin(progress * PI)
         : 0;
+      reach = T.MathUtils.damp(reach, pulse, 15, dt);
+      const strike = reach;
+      twist = T.MathUtils.damp(
+        twist,
+        0.1 * stride * Math.sin(gait) + 0.42 * strike,
+        10,
+        dt,
+      );
       const phase = Number(root.userData.phase ?? 1) - 1;
       charge = T.MathUtils.damp(
         charge,
@@ -1289,7 +1302,8 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
         dt,
       );
       gait += dt * Math.min(12, 4 + state.speed * 1.3);
-      const step = state.moving ? Math.sin(gait) : 0;
+      stride = T.MathUtils.damp(stride, state.moving ? 1 : 0, 8, dt);
+      const step = stride * Math.sin(gait);
       body.position.set(
         snake ? 0.16 * Math.sin(t * 2) : 0,
         height +
@@ -1304,9 +1318,7 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
           0.18 * charge -
           0.19 * recoil -
           dead * 1.08,
-        action === "spin"
-          ? 2 * PI * progress
-          : (knight ? -0.26 : 0) + 0.1 * step + 0.32 * strike,
+        twist,
         dead * 0.45,
       );
       helm.rotation.y = (knight ? 0.26 : 0) + 0.047 * Math.sin(t * 1.4);
@@ -1315,7 +1327,19 @@ export async function loadRiggedBoss(b: BossDef): Promise<RiggedEntity> {
       mantle.position.y = 0.45 + 0.04 * Math.sin(t * 2) + 0.16 * phase;
       crest.scale.setScalar(1 + 0.15 * phase + 0.08 * charge);
       limbs.forEach((leg, i) => {
-        const k = step * (i % 2 ? 1 : -1) * (spider && i >= 4 ? -1 : 1);
+        const k = spider
+          ? stride * Math.sin(gait + i * 2.36)
+          : step * (i % 2 ? 1 : -1) * (low && i >= 2 ? -1 : 1);
+        if (low)
+          leg.position.y =
+            (spider ? 0.28 : 0.17) *
+            Math.max(
+              0,
+              stride *
+                Math.cos(
+                  gait + (spider ? i * 2.36 : i === 0 || i === 3 ? Math.PI : 0),
+                ),
+            );
         leg.rotation.x = k * (spider ? 0.19 : 0.39);
         leg.rotation.z = spider ? k * 0.12 : 0;
       });
