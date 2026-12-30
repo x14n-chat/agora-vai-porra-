@@ -28,7 +28,7 @@ import {
 import { BossPose, RiggedEntity, loadRiggedHero } from './realModels';
 import { CinematicCamera } from './CinematicCamera';
 import { BossAI } from './BossAI';
-import { resolveArenaCollision } from './arenaBuilder';
+import { getNorthStairHeight, resolveArenaCollision } from './arenaBuilder';
 import { createImpactCraterTexture, createSmokePuffTexture } from './textures';
 import { audioEngine } from '../audio/AudioEngine';
 
@@ -276,7 +276,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
       const craterDecals: CraterDecal[] = [];
       const projectiles: Projectile[] = [];
       const telegraphs: TelegraphZone[] = [];
-      const burstGeo = new THREE.OctahedronGeometry(0.11);
+      const burstGeo = new THREE.SphereGeometry(0.068, 8, 6);
       const slashGeo = new THREE.TorusGeometry(1.5, 0.09, 6, 22, Math.PI * 0.85);
       const projGeo = new THREE.OctahedronGeometry(0.24);
       const shockwaveGeo = new THREE.RingGeometry(0.68, 1.0, 36);
@@ -600,6 +600,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
       let combatElapsed = 0;
       let maxHitDone = 0;
       let outcomeEmitted = false;
+      let bossDefeatedAwaitingGate = false;
 
       let bannerText: string | null = null;
       let bannerSub: string | null = null;
@@ -726,6 +727,9 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
         combatElapsed = 0;
         maxHitDone = 0;
         outcomeEmitted = false;
+        bossDefeatedAwaitingGate = false;
+        heroPos.y = 0;
+        env?.setGateOpen(false);
         floatingTexts = [];
         floatTimers.clear();
         clearTelegraphs();
@@ -1031,17 +1035,35 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
           }
         }
 
-        if (!isTrial && bossHp <= 0 && !outcomeEmitted) {
-          outcomeEmitted = true;
-          clearTelegraphs();
-          bossRig?.playOneShot('death', 0.9);
-          slowMoTimer = 0.7;
-          camCtrl.setMode('victory');
-          spawnBurst(bossPos, 0xfde68a, 42, 9.0);
-          spawnShockwave(bossPos, 5.8, 0x9e9282);
-          audioEngine.playVictory();
-          p.onBossDefeated({ elapsed: combatElapsed, maxHit: maxHitDone, combos: comboCount });
+        if (!isTrial && bossHp <= 0 && !outcomeEmitted && !bossDefeatedAwaitingGate) {
+          openNorthGateAfterVictory();
         }
+      };
+
+      const openNorthGateAfterVictory = () => {
+        if (bossDefeatedAwaitingGate || outcomeEmitted) return;
+        bossDefeatedAwaitingGate = true;
+        clearTelegraphs();
+        bossCasting = null;
+        bossMoving = false;
+        bossSpeed = 0;
+        bossRig?.playOneShot('death', 0.9);
+        slowMoTimer = 0.65;
+        camCtrl.setLockOn(false);
+        camCtrl.setMode('duelSide');
+        spawnBurst(bossPos, 0xfde68a, 34, 7.6);
+        spawnShockwave(bossPos, 5.8, 0x9e9282);
+        audioEngine.playVictory();
+        env?.setGateOpen(true);
+        showBanner(
+          'PORTÃO ABERTO!',
+          'Suba a escada norte e atravesse o portão para avançar (ou pressione E)',
+          999,
+        );
+        pushFloat(new THREE.Vector3(0, 3.2, -(env ? env.arenaRadius : 14.8)), 'PORTÃO →', '#fde68a', {
+          yOffset: 0.5,
+          scale: 1.35,
+        });
       };
 
       const dealDamageToPlayer = (
@@ -1351,6 +1373,14 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
           audioEngine.ensureStarted();
           audioEngine.playUiClick();
           propsRef.current.onHubStationClick(nearestHubStation);
+        }
+        if (k === 'e' && propsRef.current.mode === 'combat' && bossDefeatedAwaitingGate && !outcomeEmitted) {
+          outcomeEmitted = true;
+          audioEngine.ensureStarted();
+          audioEngine.playUiClick();
+          camCtrl.setMode('victory');
+          showBanner('AVANÇANDO!', 'Atravessando o portão do santuário...');
+          propsRef.current.onBossDefeated({ elapsed: combatElapsed, maxHit: maxHitDone, combos: comboCount });
         }
       };
       const onKeyUp = (e: KeyboardEvent) => {
@@ -1768,7 +1798,12 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
             }
           };
           tickList(playerStatuses, false);
-          tickList(bossStatuses, true);
+          if (!bossDefeatedAwaitingGate) {
+            tickList(bossStatuses, true);
+            if (p.mode === 'combat' && bossHp <= 0 && !outcomeEmitted) {
+              openNorthGateAfterVictory();
+            }
+          }
 
           // Dodge roll impulse OR Ecos velocity-smoothed movement
           if (dodgeTimer > 0) {
@@ -1799,7 +1834,15 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
             }
           } else if (camCtrl.isLockedOn() && !p.settings.autoCombat) {
             heroYaw = dampAngle(heroYaw, faceTarget(heroPos, bossPos), 10, dt);
-          } else if (p.settings.autoCombat) {
+          } else if (p.settings.autoCombat && bossDefeatedAwaitingGate && env) {
+            const gateTarget = new THREE.Vector3(0, heroPos.y, -(env.arenaRadius + 3.2));
+            const yaw = faceTarget(heroPos, gateTarget);
+            heroPos.x += Math.sin(yaw) * 6.4 * dt;
+            heroPos.z += Math.cos(yaw) * 6.4 * dt;
+            heroYaw = dampAngle(heroYaw, yaw, 12, dt);
+            heroMoving = true;
+            heroSpeed = 6.4;
+          } else if (p.settings.autoCombat && !bossDefeatedAwaitingGate) {
             const dist = heroPos.distanceTo(bossPos);
             const desiredDist = p.heroId === 'arcano' ? 6.0 : 2.6;
             if (dist > desiredDist + 0.4) {
@@ -1824,13 +1867,24 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
             }
           }
 
-          // Solid collision against stone curb, columns, and braziers (no walking through objects!)
+          // Solid collision against stone curb, columns, and braziers — opens wide north stair corridor after boss falls!
           if (env) {
-            resolveArenaCollision(heroPos, 0.58, env.arenaRadius, env.colliders);
+            resolveArenaCollision(heroPos, 0.58, env.arenaRadius, env.colliders, bossDefeatedAwaitingGate);
+            if (bossDefeatedAwaitingGate) {
+              const targetY = getNorthStairHeight(heroPos.x, heroPos.z, env.arenaRadius);
+              heroPos.y += (targetY - heroPos.y) * Math.min(1, rawDt * 18);
+              if (Math.abs(heroPos.x) < 3.6 && heroPos.z <= -(env.arenaRadius + 2.4) && !outcomeEmitted) {
+                outcomeEmitted = true;
+                audioEngine.playUiClick();
+                camCtrl.setMode('victory');
+                showBanner('PORTÃO ATRAVESSADO!', 'Preparando próxima arena...');
+                p.onBossDefeated({ elapsed: combatElapsed, maxHit: maxHitDone, combos: comboCount });
+              }
+            }
           }
 
-        // Souls-like Boss AI: strafing footwork, backsteps, 3-hit combos, dash lunges, aerial leaps & spin flurries!
-          if (p.mode === 'combat' && !hasStatus(bossStatuses, 'atordoamento')) {
+        // Souls-like Boss AI: pauses cleanly after boss falls so player walks freely into the open sanctuary gate
+          if (p.mode === 'combat' && !bossDefeatedAwaitingGate && !hasStatus(bossStatuses, 'atordoamento')) {
             const slowMod = hasStatus(bossStatuses, 'congelamento')
               ? 0.58
               : hasStatus(bossStatuses, 'paralisia')
@@ -1863,7 +1917,7 @@ export const GameViewport = React.forwardRef<GameViewportHandle, GameViewportPro
             bossStrafeDir = res.strafeDir;
           }
 
-          if(hasStatus(bossStatuses, 'atordoamento')) bossDt=0;
+          if (hasStatus(bossStatuses, 'atordoamento') || bossDefeatedAwaitingGate) bossDt = 0;
           // Update Ground Telegraph Warning Zones
           for (let i = telegraphs.length - 1; i >= 0; i--) {
             const t = telegraphs[i];

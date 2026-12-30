@@ -599,6 +599,7 @@ export interface BuiltEnvironment {
   arenaRadius: number;
   disposables: Array<{ dispose: () => void }>;
   markDisposed: () => void;
+  setGateOpen: (open: boolean) => void;
   update: (dt: number, elapsed: number) => void;
   fogColor: number;
   skyTop: number;
@@ -733,6 +734,7 @@ export function buildEnvironment(
     arenaRadius,
     disposables,
     markDisposed,
+    setGateOpen: core.setGateOpen,
     update: core.update,
     fogColor: core.fogColor,
     skyTop: core.skyTop,

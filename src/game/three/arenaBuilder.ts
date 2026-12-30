@@ -32,6 +32,7 @@ export interface BuiltArenaCore {
   hemiSky: number;
   hemiGround: number;
   markDisposed: () => void;
+  setGateOpen: (open: boolean) => void;
   update: (dt: number, elapsed: number) => void;
 }
 
@@ -1032,13 +1033,28 @@ function buildDistantHorizonSilhouettes(
 }
 
 /**
+ * Computes the walkable elevation of the full north sanctuary staircase & landing.
+ */
+export function getNorthStairHeight(x: number, z: number, arenaRadius: number): number {
+  if (Math.abs(x) > 3.7) return 0;
+  const stairStartZ = -(arenaRadius - 0.3);
+  const stairEndZ = -(arenaRadius + 3.45);
+  if (z >= stairStartZ) return 0;
+  if (z <= stairEndZ) return 1.2;
+  const t = (stairStartZ - z) / (stairStartZ - stairEndZ);
+  return Math.max(0, Math.min(1.2, t * 1.2));
+}
+
+/**
  * Resolves solid circular collision against both the arena perimeter curb and every solid prop.
+ * When allowNorthGate is true (after defeating the boss), the wide north stair corridor opens.
  */
 export function resolveArenaCollision(
   pos: THREE.Vector3,
   entityRadius: number,
   arenaRadius: number,
   colliders: ArenaCollider[],
+  allowNorthGate = false,
 ): void {
   for (let i = 0; i < colliders.length; i++) {
     const c = colliders[i];
@@ -1053,6 +1069,12 @@ export function resolveArenaCollision(
       pos.x = c.x + nx * minDist;
       pos.z = c.z + nz * minDist;
     }
+  }
+  const inNorthCorridor = allowNorthGate && Math.abs(pos.x) < 3.05 && pos.z < -(arenaRadius - 2.2);
+  if (inNorthCorridor) {
+    pos.x = Math.max(-2.95, Math.min(2.95, pos.x));
+    pos.z = Math.max(-(arenaRadius + 4.4), pos.z);
+    return;
   }
   const maxR = Math.max(1, arenaRadius - entityRadius);
   const r = Math.hypot(pos.x, pos.z);
@@ -1138,6 +1160,15 @@ export function buildOrganicArena(
   const swayLanterns: Array<{ pivot: THREE.Group; glowMat: THREE.MeshStandardMaterial; phase: number }> = [];
   const birds: AnimatedBird[] = [];
   const godRayMats: THREE.ShaderMaterial[] = [];
+
+  // Post-boss sanctuary gate portal animation refs
+  let gateOpen = false;
+  let gateBlend = 0;
+  let gatePortalMat: THREE.ShaderMaterial | null = null;
+  let gatePortalMesh: THREE.Mesh | null = null;
+  let gateLight: THREE.PointLight | null = null;
+  let gateBeaconGroup: THREE.Group | null = null;
+  const guideChevrons: Array<{ mesh: THREE.Mesh; mat: THREE.MeshBasicMaterial; phase: number }> = [];
 
   // Atmospheric Sky Dome Shader
   const skyMat = createAtmosphericSkyMaterial(biome.skyTop, biome.skyHorizon);
@@ -1888,19 +1919,206 @@ export function buildOrganicArena(
       archGroup.add(rib);
     }
 
-    // Semicircular carved stone approach steps
-    for (let s = 0; s < 5; s++) {
-      const rad = 5.5 - s * 0.45;
-      const step = new THREE.Mesh(
-        new THREE.CylinderGeometry(rad, rad + 0.18, 0.38, 28, 1, false, 0, Math.PI),
-        s % 2 === 0 ? stoneMat : trimStoneMat,
-      );
-      step.rotation.y = Math.PI;
-      step.position.set(0, 0.19 + s * 0.32, 0.8 - s * 0.55);
+    // FULL-WIDTH symmetrical grand carved stone staircase spanning seamlessly from courtyard curb (world z = -14.5)
+    // right UP into the sanctuary gate landing (world z = -18.6) with flanking stone cheek balustrades!
+    const buildBeveledSlab = (w: number, d: number, h: number, frontBulge = 0): THREE.ExtrudeGeometry => {
+      const hw = w * 0.5;
+      const hd = d * 0.5;
+      const sh = new THREE.Shape();
+      sh.moveTo(-hw, -hd);
+      sh.lineTo(hw, -hd);
+      sh.lineTo(hw, hd);
+      if (frontBulge > 0) {
+        sh.quadraticCurveTo(0, hd + frontBulge, -hw, hd);
+      } else {
+        sh.lineTo(-hw, hd);
+      }
+      sh.closePath();
+      const g = new THREE.ExtrudeGeometry(sh, {
+        depth: h,
+        bevelEnabled: true,
+        bevelSize: 0.04,
+        bevelThickness: 0.04,
+        bevelSegments: 2,
+      });
+      g.rotateX(Math.PI / 2);
+      g.translate(0, h, 0);
+      return g;
+    };
+
+    const stepCount = 6;
+    const stairStartLocalZ = 4.1; // world z = -(arenaRadius - 0.3) -> flush on courtyard edge!
+    const stepDepth = 0.68;
+    const stepRise = 0.2;
+    for (let s = 0; s < stepCount; s++) {
+      const stepTopY = (s + 1) * stepRise;
+      const slabH = stepTopY + 0.45; // grounded firmly below y=0 so zero floating from any angle
+      const stepW = 7.4 + (stepCount - 1 - s) * 0.22;
+      const zCenter = stairStartLocalZ - s * stepDepth - stepDepth * 0.5;
+      const slabGeo = buildBeveledSlab(stepW, stepDepth + 0.16, slabH, s === 0 ? 0.38 : 0.12);
+      const step = new THREE.Mesh(slabGeo, s % 2 === 0 ? stoneMat : trimStoneMat);
+      step.position.set(0, -0.45, zCenter);
       step.receiveShadow = true;
       step.castShadow = true;
       archGroup.add(step);
+      disposables.push(slabGeo);
     }
+
+    // Broad upper stone landing slab inside & slightly behind the grand sanctuary arch
+    const landingGeo = buildBeveledSlab(9.2, 3.6, 1.65, 0);
+    const landing = new THREE.Mesh(landingGeo, stoneMat);
+    landing.position.set(0, -0.45, -1.65);
+    landing.receiveShadow = true;
+    landing.castShadow = true;
+    archGroup.add(landing);
+    disposables.push(landingGeo);
+
+    // Symmetrical sloped stone cheek walls / balustrades flanking both sides of the staircase
+    [-3.95, 3.95].forEach((sideX) => {
+      const cheekShape = new THREE.Shape();
+      cheekShape.moveTo(0, -0.45);
+      cheekShape.lineTo(4.6, -0.45);
+      cheekShape.lineTo(4.6, 0.52);
+      cheekShape.quadraticCurveTo(3.2, 0.95, 0.8, 1.75);
+      cheekShape.lineTo(0, 1.75);
+      cheekShape.closePath();
+      const cheekGeo = new THREE.ExtrudeGeometry(cheekShape, {
+        depth: 0.62,
+        bevelEnabled: true,
+        bevelSize: 0.05,
+        bevelThickness: 0.05,
+        bevelSegments: 2,
+      });
+      cheekGeo.rotateY(-Math.PI / 2);
+      cheekGeo.translate(sideX + 0.31, 0, -0.2);
+      const cheek = new THREE.Mesh(cheekGeo, trimStoneMat);
+      cheek.castShadow = true;
+      cheek.receiveShadow = true;
+      archGroup.add(cheek);
+      disposables.push(cheekGeo);
+
+      // Rounded carved stone finial cap at the bottom entry of each balustrade
+      const cap = new THREE.Mesh(new THREE.SphereGeometry(0.36, 12, 10), stoneMat);
+      cap.scale.set(1, 0.72, 1);
+      cap.position.set(sideX, 0.62, 4.2);
+      cap.castShadow = true;
+      archGroup.add(cap);
+      disposables.push(cap.geometry);
+    });
+
+    // Post-boss Sanctuary Gate Portal vortex (hidden/sealed during combat, brightly opens when boss falls!)
+    gatePortalMat = new THREE.ShaderMaterial({
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      uniforms: {
+        uTime: { value: 0 },
+        uOpen: { value: 0 },
+        uColorA: { value: new THREE.Color(0xf59e0b) },
+        uColorB: { value: new THREE.Color(0xfef3c7) },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uTime;
+        uniform float uOpen;
+        uniform vec3 uColorA;
+        uniform vec3 uColorB;
+        varying vec2 vUv;
+        void main() {
+          vec2 p = vUv * 2.0 - 1.0;
+          float r = length(p);
+          if (r > 1.0) discard;
+          float ang = atan(p.y, p.x);
+          float swirl = 0.5 + 0.5 * sin(ang * 4.0 - uTime * 2.2 + r * 7.5);
+          float core = smoothstep(0.95, 0.15, r);
+          float ring = smoothstep(0.65, 0.85, r) * smoothstep(1.0, 0.86, r);
+          vec3 col = mix(uColorA, uColorB, core * 0.65 + swirl * 0.25 + ring * 0.4);
+          float alpha = (core * 0.58 + ring * 0.72 + swirl * core * 0.2) * uOpen;
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+    const portalGeo = new THREE.CircleGeometry(5.45, 42);
+    gatePortalMesh = new THREE.Mesh(portalGeo, gatePortalMat);
+    gatePortalMesh.position.set(0, 5.6, -0.12);
+    gatePortalMesh.visible = false;
+    archGroup.add(gatePortalMesh);
+
+    gateLight = new THREE.PointLight(0xfbbf24, 0, 22, 1.6);
+    gateLight.position.set(0, 4.4, 2.2);
+    archGroup.add(gateLight);
+
+    // Floating pulsing golden chevron beacon high above the staircase entry guiding player straight through
+    gateBeaconGroup = new THREE.Group();
+    gateBeaconGroup.position.set(0, 4.6, 3.8);
+    gateBeaconGroup.visible = false;
+    const beaconMat = new THREE.MeshBasicMaterial({
+      color: 0xfde68a,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+    });
+    const chevShape = new THREE.Shape();
+    chevShape.moveTo(0, -0.7);
+    chevShape.lineTo(0.85, 0.25);
+    chevShape.lineTo(0.55, 0.52);
+    chevShape.lineTo(0, -0.1);
+    chevShape.lineTo(-0.55, 0.52);
+    chevShape.lineTo(-0.85, 0.25);
+    chevShape.closePath();
+    const chevGeo = new THREE.ExtrudeGeometry(chevShape, {
+      depth: 0.14,
+      bevelEnabled: true,
+      bevelSize: 0.04,
+      bevelThickness: 0.04,
+      bevelSegments: 1,
+    });
+    chevGeo.translate(0, 0, -0.07);
+    const beaconArrow = new THREE.Mesh(chevGeo, beaconMat);
+    const beaconArrowTop = new THREE.Mesh(chevGeo, beaconMat);
+    beaconArrowTop.position.y = 1.05;
+    beaconArrowTop.scale.setScalar(0.8);
+    gateBeaconGroup.add(beaconArrow, beaconArrowTop);
+    archGroup.add(gateBeaconGroup);
+    disposables.push(portalGeo, gatePortalMat, beaconMat, chevGeo);
+
+    // Guiding floor chevron trail running straight from the courtyard center up the full staircase into the gate
+    const floorChevShape = new THREE.Shape();
+    floorChevShape.moveTo(0, 0.65);
+    floorChevShape.lineTo(1.25, -0.35);
+    floorChevShape.lineTo(0.92, -0.68);
+    floorChevShape.lineTo(0, 0.1);
+    floorChevShape.lineTo(-0.92, -0.68);
+    floorChevShape.lineTo(-1.25, -0.35);
+    floorChevShape.closePath();
+    const floorChevGeo = new THREE.ShapeGeometry(floorChevShape);
+    floorChevGeo.rotateX(-Math.PI / 2);
+    disposables.push(floorChevGeo);
+
+    const trailLocalZ = [14.2, 11.4, 8.6, 5.8, 3.2, 1.1];
+    trailLocalZ.forEach((lz, i) => {
+      const worldZ = -(arenaRadius + 3.8) + lz;
+      const yBase = getNorthStairHeight(0, worldZ, arenaRadius) + 0.045;
+      const cMat = new THREE.MeshBasicMaterial({
+        color: 0xfde68a,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const cm = new THREE.Mesh(floorChevGeo, cMat);
+      cm.position.set(0, yBase, lz);
+      cm.visible = false;
+      archGroup.add(cm);
+      guideChevrons.push({ mesh: cm, mat: cMat, phase: i * 0.55 });
+      disposables.push(cMat);
+    });
 
     [-6.7, 6.7].forEach((ox, idx) => {
       const mound = buildOrganicBoulder(2.45, idx * 7.1 + 1, stoneMat, 0.82);
@@ -2376,6 +2594,30 @@ export function buildOrganicArena(
       flakes.setMatrixAt(i, flakeDummy.matrix);
     }
     flakes.instanceMatrix.needsUpdate = true;
+
+    // Post-boss sanctuary gate portal & sequential guiding floor trail
+    const targetOpen = gateOpen ? 1 : 0;
+    gateBlend += (targetOpen - gateBlend) * Math.min(1, dt * 3.2);
+    const showGate = gateBlend > 0.01;
+    if (gatePortalMesh && gatePortalMat) {
+      gatePortalMesh.visible = showGate;
+      gatePortalMat.uniforms.uTime.value = elapsed;
+      gatePortalMat.uniforms.uOpen.value = gateBlend;
+    }
+    if (gateLight) {
+      gateLight.intensity = gateBlend * (2.9 + Math.sin(elapsed * 4.2) * 0.45);
+    }
+    if (gateBeaconGroup) {
+      gateBeaconGroup.visible = showGate;
+      gateBeaconGroup.position.y = 4.5 + Math.sin(elapsed * 3.1) * 0.42;
+      gateBeaconGroup.rotation.y = Math.sin(elapsed * 1.4) * 0.22;
+    }
+    for (let i = 0; i < guideChevrons.length; i++) {
+      const gc = guideChevrons[i];
+      gc.mesh.visible = showGate;
+      const pulse = 0.28 + 0.72 * Math.max(0, Math.sin(elapsed * 4.0 - gc.phase));
+      gc.mat.opacity = gateBlend * pulse * 0.88;
+    }
   };
 
   return {
@@ -2392,6 +2634,9 @@ export function buildOrganicArena(
     hemiGround: biome.hemiGround,
     markDisposed: () => {
       disposed = true;
+    },
+    setGateOpen: (open: boolean) => {
+      gateOpen = open;
     },
     update,
   };
