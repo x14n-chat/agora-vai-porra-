@@ -38,6 +38,35 @@ export function ashGuard(b: BossDef): RiggedEntity {
     ember = steel(b.colorGlow, 0.17);
   ember.emissive.set(b.colorGlow);
   const mats = [iron, edge, silk, shade, blade, ember];
+  const malkor = b.number === 1;
+  const ivory = steel("#d2b48b", 0.23, 0.42),
+    copper = steel("#873b27", 0.62, 0.42);
+  mats.push(ivory, copper);
+  // Reproducible hammered metal and crosswoven fabric without touching combat RNG.
+  let seed = b.number;
+  const surfaces = [iron, silk, shade].map((mat, index) => {
+    const pixels = new Uint8Array(128 * 128 * 4);
+    for (let y = 0; y < 128; y++)
+      for (let x = 0; x < 128; x++) {
+        seed = (Math.imul(1664525, seed) + 1013904223) >>> 0;
+        const noise = seed >>> 26;
+        const value =
+          index === 0
+            ? 161 + noise + 19 * sin(0.49 * x + 0.098 * y) + 9 * cos(y * 0.98)
+            : 160 + noise * 0.63 + 28 * sin((x * PI) / 2) * cos((y * PI) / 2);
+        pixels.set([value, value, value, 255], 4 * (128 * y + x));
+      }
+    const tex = new T.DataTexture(pixels, 128, 128);
+    tex.wrapS = tex.wrapT = T.RepeatWrapping;
+    tex.repeat.set(index ? 2 : 1, index ? 6 : 1);
+    tex.generateMipmaps = true;
+    tex.minFilter = T.LinearMipmapLinearFilter;
+    tex.magFilter = T.LinearFilter;
+    tex.needsUpdate = true;
+    mat.map = mat.bumpMap = mat.roughnessMap = tex;
+    mat.bumpScale = index ? 0.012 : 0.025;
+    return tex;
+  });
   const batches = new Map<T.Group, Map<T.Material, T.BufferGeometry[]>>();
   function put(p: T.Group, m: T.Material, g: T.BufferGeometry) {
     if (!batches.has(p)) batches.set(p, new Map());
@@ -163,24 +192,163 @@ export function ashGuard(b: BossDef): RiggedEntity {
     [-0.255, 0.135, 0.17, 0.05],
     [-0.27, 0, 0],
   ]);
-  for (const s of [-1, 1]) {
-    line(
-      head,
-      ember,
-      0.014,
-      [s * 0.038, 0.008, 0.224],
-      [s * 0.103, 0.029, 0.205],
-      [s * 0.164, 0.046, 0.151],
+  function facet(parent: T.Group, mat: T.Material, pos: P, size: P, roll = 0) {
+    put(
+      parent,
+      mat,
+      new T.SphereGeometry(1, 16, 10)
+        .scale(...size)
+        .rotateZ(roll)
+        .translate(...pos),
     );
-    for (let i = 0; i < 4; i++)
+  }
+  function tooth(parent: T.Group, pos: P, len: number, angle: number) {
+    put(
+      parent,
+      ivory,
+      new T.ConeGeometry(0.019, len, 9).rotateZ(angle).translate(...pos),
+    );
+  }
+  const jaw = joint(head, 0, -0.112, 0.132);
+  jaw.name = "mask-jaw";
+  if (malkor) {
+    head.scale.setScalar(1.1);
+    facet(head, iron, [0, -0.04, 0.223], [0.048, 0.089, 0.059]);
+    facet(head, shade, [0, -0.152, 0.193], [0.131, 0.081, 0.057]);
+    facet(jaw, iron, [0, -0.093, 0.076], [0.14, 0.069, 0.082]);
+    line(
+      jaw,
+      edge,
+      0.009,
+      [-0.125, -0.078, 0.11],
+      [0, -0.13, 0.16],
+      [0.125, -0.078, 0.11],
+    );
+    for (const side of [-1, 1]) {
+      facet(
+        head,
+        shade,
+        [side * 0.1, 0.01, 0.194],
+        [0.109, 0.058, 0.047],
+        side * 0.27,
+      );
+      facet(
+        head,
+        ember,
+        [side * 0.096, 0.009, 0.236],
+        [0.068, 0.012, 0.012],
+        side * 0.32,
+      );
+      facet(
+        head,
+        iron,
+        [side * 0.118, 0.059, 0.193],
+        [0.13, 0.039, 0.058],
+        side * 0.31,
+      );
+      facet(
+        head,
+        copper,
+        [side * 0.142, -0.061, 0.164],
+        [0.102, 0.049, 0.064],
+        side * 0.58,
+      );
+      line(
+        head,
+        edge,
+        0.009,
+        [side * 0.044, -0.05, 0.25],
+        [side * 0.146, -0.032, 0.213],
+        [side * 0.217, 0.024, 0.124],
+      );
       line(
         head,
         iron,
-        0.022,
-        [s * 0.16, -0.003 - i * 0.04, 0.141],
-        [s * 0.11, -0.053 - i * 0.04, 0.212],
-        [0, -0.073 - i * 0.042, 0.257],
+        0.027,
+        [side * 0.03, -0.089, 0.223],
+        [side * 0.132, -0.1, 0.219],
+        [side * 0.195, -0.06, 0.126],
       );
+      tooth(jaw, [side * 0.124, -0.005, 0.135], 0.159, -side * 0.32);
+      for (let j = 0; j < 3; j++) {
+        tooth(
+          head,
+          [side * (0.018 + 0.032 * j), -0.119, 0.247 - 0.005 * j],
+          0.059,
+          PI,
+        );
+        tooth(
+          jaw,
+          [side * (0.017 + 0.03 * j), -0.052, 0.126 - 0.004 * j],
+          0.047,
+          0,
+        );
+      }
+      for (let j = 0; j < 6; j++) {
+        const x = side * (0.152 + j * 0.016);
+        line(
+          head,
+          shade,
+          0.02,
+          [x, 0.12, -0.085],
+          [x * 1.13, -0.17, -0.16],
+          [x * 1.42, -0.48 - j * 0.034, -0.41],
+        );
+      }
+      // Laced leather straps and brass rivets bridge the overlapping cuirass.
+      for (let j = 0; j < 6; j++) {
+        const y = 0.33 + j * 0.116;
+        const x = side * (0.159 + 0.017 * j);
+        facet(spine, edge, [x, y, 0.327], [0.023, 0.021, 0.018]);
+        line(
+          spine,
+          silk,
+          0.014,
+          [x, y, 0.32],
+          [x + side * 0.071, y + 0.043, 0.353],
+          [x, y + 0.092, 0.32],
+        );
+      }
+      line(
+        spine,
+        copper,
+        0.035,
+        [side * 0.45, 0.99, 0.181],
+        [side * 0.33, 0.89, 0.29],
+        [side * 0.19, 0.68, 0.349],
+        [0, 0.55, 0.37],
+      );
+    }
+    facet(spine, edge, [0, 0.53, 0.37], [0.103, 0.112, 0.039]);
+    facet(spine, iron, [0, 0.53, 0.404], [0.085, 0.091, 0.024]);
+    line(
+      spine,
+      ember,
+      0.011,
+      [-0.045, 0.552, 0.43],
+      [0, 0.48, 0.43],
+      [0.045, 0.552, 0.43],
+    );
+  } else {
+    for (const s of [-1, 1]) {
+      line(
+        head,
+        ember,
+        0.014,
+        [s * 0.038, 0.008, 0.224],
+        [s * 0.103, 0.029, 0.205],
+        [s * 0.164, 0.046, 0.151],
+      );
+      for (let i = 0; i < 4; i++)
+        line(
+          head,
+          iron,
+          0.022,
+          [s * 0.16, -0.003 - i * 0.04, 0.141],
+          [s * 0.11, -0.053 - i * 0.04, 0.212],
+          [0, -0.073 - i * 0.042, 0.257],
+        );
+    }
   }
   for (let i = 0; i < 5; i++)
     band(
@@ -194,6 +362,10 @@ export function ashGuard(b: BossDef): RiggedEntity {
     );
   const hat = joint(head, 0, 0.09, 0);
   hat.rotation.z = -0.1;
+  if (malkor) {
+    hat.position.y = 0.145;
+    hat.rotation.x = -0.095;
+  }
   const radius = royal ? 0.48 : 0.76 + 0.04 * (b.biomeIndex % 3);
   form(
     hat,
@@ -285,6 +457,47 @@ export function ashGuard(b: BossDef): RiggedEntity {
       elbow = joint(arm, 0, -0.62, 0),
       hand = joint(elbow, 0, -0.58, 0);
     arms.push({ arm, elbow, hand, s });
+    if (malkor) {
+      facet(
+        hand,
+        shade,
+        [-s * 0.101, -0.035, 0.086],
+        [0.05, 0.097, 0.059],
+        s * 0.29,
+      );
+      for (let j = 0; j < 4; j++) {
+        facet(
+          hand,
+          edge,
+          [s * 0.072, -0.111, 0.089 - 0.056 * j],
+          [0.027, 0.024, 0.024],
+        );
+        const y = 0.065 - j * 0.115;
+        line(
+          arm,
+          copper,
+          0.012,
+          [s * 0.196, y, -0.16],
+          [s * 0.245, y - 0.015, 0],
+          [s * 0.19, y - 0.029, 0.19],
+        );
+      }
+      if (s === 1)
+        for (let i = 0; i < 3; i++) {
+          const y = 0.24 - i * 0.108;
+          form(
+            arm,
+            iron,
+            [
+              [y, 0.17, 0.184],
+              [y - 0.09, 0.296, 0.304],
+              [y - 0.12, 0.306, 0.318],
+            ],
+            0.072,
+          );
+          band(arm, edge, y - 0.12, 0.307, 0.319, 0.014, 0.072);
+        }
+    }
     form(arm, shade, [
       [0.13, 0.12, 0.13],
       [0, 0.21, 0.226],
@@ -374,6 +587,16 @@ export function ashGuard(b: BossDef): RiggedEntity {
       ...path(0.013).map(([x, y]): P => [x, y, s * 0.059]),
     );
   }
+  const ribbons: T.PlaneGeometry[] = [];
+  if (malkor)
+    for (let j = 0; j < 2; j++) {
+      const strip = new T.PlaneGeometry(1, 1, 4, 24);
+      const fabric = new T.Mesh(strip, silk);
+      fabric.frustumCulled = false;
+      fabric.castShadow = true;
+      spine.add(fabric);
+      ribbons.push(strip);
+    }
   const cloths: { geo: T.PlaneGeometry; a: number; h: number; w: number }[] =
     [];
   for (let j = 0; j < 15; j++) {
@@ -413,6 +636,10 @@ export function ashGuard(b: BossDef): RiggedEntity {
     action: OneShotKind = "hurt",
     duration = 0.4,
     wind = 0;
+  let spell = 0,
+    lean = 0,
+    wrath = 0,
+    lag = 0;
   const damp = T.MathUtils.damp;
   // Foot targets are held in arena coordinates during the support part of each step.
   const planted = legs.map(() => new T.Vector3());
@@ -558,7 +785,31 @@ export function ashGuard(b: BossDef): RiggedEntity {
         18,
         dt,
       );
-      head.rotation.y = -0.71 * (hip.rotation.y + spine.rotation.y);
+      spell = damp(spell, p === "cast" ? 1 : 0, 9, dt);
+      wrath = damp(wrath, (root.userData.phase ?? 1) > 1 ? 1 : 0, 3, dt);
+      lean = damp(
+        lean,
+        p === "strafe" || p === "evade" ? state.strafeDir || 1 : 0,
+        8,
+        dt,
+      );
+      lag = damp(lag, spine.rotation.y, 5, dt);
+      spine.rotation.z = 0.083 * lean - 0.061 * follow - 0.11 * hit;
+      spine.scale.x = 1 + 0.015 * sin(time * 2.25) + 0.024 * wind;
+      head.rotation.y = damp(
+        head.rotation.y,
+        -0.78 * (hip.rotation.y + spine.rotation.y) - 0.14 * lean,
+        18,
+        dt,
+      );
+      head.rotation.z = -0.48 * spine.rotation.z + 0.045 * prep;
+      jaw.rotation.x =
+        0.045 +
+        0.042 * sin(2.25 * time) +
+        0.19 * hit +
+        0.23 * Math.abs(follow) +
+        0.46 * spell;
+      if (malkor) hat.rotation.x = -0.095 - 0.14 * spell + 0.035 * landing;
       head.rotation.x =
         -0.095 - 0.44 * spine.rotation.x + 0.055 * sin(time * 1.7);
       inverse.copy(root.quaternion).invert();
@@ -638,7 +889,7 @@ export function ashGuard(b: BossDef): RiggedEntity {
                 1.28 * swing +
                 1.4 * wind +
                 dash
-              : 0.35 - 0.65 * swing + 0.65 * wind),
+              : 0.35 - 0.65 * swing + 0.65 * wind + 0.68 * spell),
           21,
           dt,
         );
@@ -650,7 +901,7 @@ export function ashGuard(b: BossDef): RiggedEntity {
                 ? (0.9 - 0.65 * backhand) * prep +
                   0.52 * swing +
                   (p === "spin" ? 1 : 0)
-                : 0.28 * swing)),
+                : 0.28 * swing + 0.61 * spell)),
           17,
           dt,
         );
@@ -664,7 +915,10 @@ export function ashGuard(b: BossDef): RiggedEntity {
           16,
           dt,
         );
-        hand.rotation.z = weapon ? -0.14 : 0.12;
+        hand.rotation.z = weapon ? -0.14 : 0.12 + 0.53 * spell;
+        if (!weapon) hand.rotation.x = -0.46 * spell + 0.12 * hit;
+        arm.position.y =
+          0.93 + 0.035 * sin(time * 2.25) + 0.057 * prep * (weapon ? 1 : -1);
       }
       // Aim in actor space so the strike crosses the target regardless of torso rotation.
       chest.copy(hip.quaternion).multiply(spine.quaternion);
@@ -722,6 +976,39 @@ export function ashGuard(b: BossDef): RiggedEntity {
       }
       ember.emissiveIntensity =
         1.7 + wind * 3 + prep * 2 + (root.userData.phase ?? 1) * 0.34;
+      if (malkor) {
+        ember.emissiveIntensity +=
+          wrath * (0.92 + 0.53 * sin(time * 6)) + spell * 1.4;
+        copper.emissive
+          .set(b.colorGlow)
+          .multiplyScalar(0.09 * wrath + 0.15 * spell);
+        ribbons.forEach((geo, j) => {
+          const pos = geo.attributes.position;
+          for (let i = 0; i < pos.count; i++) {
+            const v = Math.floor(i / 5) / 24,
+              u = (i % 5) / 4 - 0.5;
+            const wave = sin(4 * time - 7 * v + j * 1.4);
+            pos.setXYZ(
+              i,
+              0.19 +
+                j * 0.094 +
+                0.31 * v +
+                0.21 * v * wave +
+                0.43 * v * (lag - spine.rotation.y) +
+                u * (0.18 - 0.067 * v),
+              1.12 -
+                v * (1.19 + j * 0.41) +
+                v * (0.13 * wave + 0.45 * walk + 0.37 * spell) +
+                0.057 * u * sin(7 * v + time),
+              -0.25 -
+                v * (0.56 + 0.39 * walk + 0.47 * spell) +
+                0.064 * v * cos(5 * u + v * 6),
+            );
+          }
+          pos.needsUpdate = true;
+          geo.computeVertexNormals();
+        });
+      }
       iron.emissive.set(b.colorGlow).multiplyScalar(state.flash * 0.86);
       for (const { geo, a, h, w } of cloths) {
         const pos = geo.attributes.position;
@@ -737,7 +1024,8 @@ export function ashGuard(b: BossDef): RiggedEntity {
             0.373 +
             0.37 * v +
             0.065 * cos(6 * u) * v +
-            0.14 * v * Math.abs(step);
+            0.14 * v * Math.abs(step) +
+            v * v * (0.11 * landing + 0.13 * spell);
           pos.setXYZ(
             i,
             sin(theta) * r,
@@ -759,6 +1047,7 @@ export function ashGuard(b: BossDef): RiggedEntity {
       root.traverse((o) => {
         if (o instanceof T.Mesh) o.geometry.dispose();
       });
+      surfaces.forEach((tex) => tex.dispose());
       mats.forEach((m) => m.dispose());
       auraRing.material.dispose();
       mixer.uncacheRoot(model);

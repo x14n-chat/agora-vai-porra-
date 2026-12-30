@@ -11,6 +11,7 @@ export type BossActionKind =
   | 'dashStrike'
   | 'leapSlam'
   | 'spinWhirl'
+  | 'ashRift'
   | 'novaBarrage'
   | 'recover';
 
@@ -63,8 +64,11 @@ export class BossAI {
   private leapAirTriggered = false;
   private landSquashTimer = 0;
   private spinAngle = 0;
+  private riftSpent=false;
+  private riftYaw=0;
 
   reset(): void {
+    this.riftSpent=false;
     this.state = 'strafe';
     this.timer = 1.8;
     this.step = 0;
@@ -270,7 +274,42 @@ export class BossAI {
       }
     };
 
+    // Finish any current attack before committing to the phase transition.
+    if (boss.number===1 && phase>=2 && !this.riftSpent &&
+        (this.state==='strafe'||this.state==='chase'||this.state==='recover'&&this.landSquashTimer<=0)){
+      this.riftSpent=true;
+      this.riftYaw=toHeroYaw;
+      this.state='ashRift';
+      this.timer=2.16;
+      hooks.playAnim('cast',.72);
+      hooks.showBanner('Fenda das Cinzas','Saia da linha de fogo ou interrompa o golpe!',1.45);
+      hooks.setCasting({skillIdx:2,name:'Fenda das Cinzas',element:'fogo',remaining:1.34,duration:1.34});
+      // Lock the target on cast. No homing after the warning appears.
+      for(let i=-1;i<=1;i++){
+        const d=dist+2.95*i;
+        if(d<.5)continue;
+        const x=bossPos.x+Math.sin(toHeroYaw)*d,z=bossPos.z+Math.cos(toHeroYaw)*d;
+        if(Math.hypot(x,z)>16)continue;
+        hooks.spawnTelegraph(x,z,1.58,1.57+i*.22,boss.atk*dmgScale*.93,'fogo');
+      }
+      // When the player is touching the boss, retain the centre warning.
+      if(dist<.5)hooks.spawnTelegraph(heroPos.x,heroPos.z,1.58,1.57,boss.atk*dmgScale*.93,'fogo');
+    }
     switch (this.state) {
+      case 'ashRift': {
+        yaw=this.riftYaw;
+        const before=this.timer;
+        this.timer-=dt*slowMod;
+        pose=this.timer>.82?'cast':'recover';
+        if(before>.82 && this.timer<=.82){
+          hooks.setCasting(null);
+          hooks.spawnSlash(bossPos,yaw,elemHex,2.4);
+          hooks.spawnBurst(bossPos,elemHex,18,4);
+          hooks.addShake(.21);
+        }
+        if(this.timer<=0){this.state='recover';this.timer=1.35}
+        break;
+      }
       case 'strafe': {
         this.timer -= effDt;
         const desiredDist = 6.8;
@@ -344,10 +383,14 @@ export class BossAI {
           if(this.step===3){hooks.spawnBurst(bossPos,elemHex,14,5.2);hooks.addShake(.32)}
         }
         pose = 'chase';
-        const lungeSpd = this.step === 3 ? 3.6 : 2.4;
+        const swingTime=[0,.78,.72,1.05][this.step]/phaseSpd;
+        const pct=THREE.MathUtils.clamp(1-this.stepTimer/swingTime,0,1);
+        const lungeSpd = (this.step === 3 ? 3.6 : 2.4) *
+          (boss.number===1 ? .22+1.56*Math.sin(Math.PI*pct)**2 : 1);
         if (dist > 3.0) {
-          bossPos.x += Math.sin(toHeroYaw) * lungeSpd * dt * slowMod;
-          bossPos.z += Math.cos(toHeroYaw) * lungeSpd * dt * slowMod;
+          const advance=Math.min(dist-3,lungeSpd*dt*slowMod);
+          bossPos.x += Math.sin(toHeroYaw)*advance;
+          bossPos.z += Math.cos(toHeroYaw)*advance;
           moving = true;
           speed = lungeSpd;
         }
